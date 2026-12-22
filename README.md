@@ -32,6 +32,16 @@ node src/xuan-monitor.mjs --serve
 
 默认绑定 127.0.0.1，未显式开启 XUAN_SYNC 不采集。配置、登录资料与数据库仅保存在本机。不使用平台未授权账号，不绕过风控；网页结构变化可能导致取数失效。
 
+## 本地诊断
+
+如果工牌不更新，先检查本地监控服务，不需要重新扫码或开启采集。在已配置 token 的 backend 目录，使用与监控服务相同的 MAITIAN_CONFIG 和 XUAN_WIDGET_HOST：
+
+```powershell
+node doctor.mjs
+```
+
+诊断只通过带 token 的 GET /api/health 读取状态和时间，独立于 /api/widget，不显示粉丝数、账号、私信、token 或本地路径。Collection 为 paused 表示未启用新采集；Widget 为 unavailable 时可分别定位抖音、小红书的快照问题。fresh=新鲜，stale=可用但过时，expired=超过有效期，missing=暂无记录，invalid=坏数据或时间，unavailable=最近检查未获取到角标。粉丝快照跨北京时间日期或超过12小时变旧，超过36小时失效；消息角标超过30分钟失效。诊断不启动浏览器、不会写入数据，也不会将未知误作0。旧版服务需在方便时重启后才能使用此命令。
+
 ## 固件
 
 实测 ESP-IDF 5.5.3。连接正确的 ESP32-C3 8MB 设备，先确认串口、型号、分区，并在本地独立备份原始 Flash（备份可能包含密钥，绝不要公开）。

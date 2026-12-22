@@ -17,12 +17,30 @@ const names={douyin:'抖音',xhs:'小红书'}, ids=Object.keys(names);
 const day=(date=Date.now())=>new Date(+date+8*3600e3).toISOString().slice(0,10);
 const minus=(d,n)=>day(Date.parse(d+'T00:00:00+08:00')-n*86400000);
 const maxAge=36*3600e3, staleAge=12*3600e3;
+function followerStatus(row,now){
+ if(!row)return {state:'missing',checkedAt:null};
+ const at=Date.parse(row.collected_at);
+ if(!Number.isFinite(at)||at>now+60000||!Number.isSafeInteger(row.total)||row.total<0)return {state:'invalid',checkedAt:null};
+ return {state:now-at>maxAge?'expired':now-at>staleAge||row.day!==day(now)?'stale':'fresh',checkedAt:new Date(at).toISOString()};
+}
+function health(){
+ const now=Date.now(),followers={},messages={};
+ const query=db.prepare('SELECT day,total,collected_at FROM followers WHERE platform=? AND total IS NOT NULL ORDER BY day DESC LIMIT 1');
+ for(const id of ids){
+  followers[id]=followerStatus(query.get(id),now);
+  const badge=messageBadges.read(id,now);
+  const at=Date.parse(badge.checkedAt);
+  messages[id]={state:!Number.isFinite(at)?'missing':at>now||now-at>30*60000?'expired':badge.badge===null?'unavailable':'fresh',checkedAt:badge.checkedAt};
+ }
+ const states=Object.values(followers).map(p=>p.state);
+ return {collection:process.env.XUAN_SYNC==='1'?'enabled':'paused',widget:states.every(s=>s==='fresh'||s==='stale')?(states.includes('stale')?'stale':'ready'):'unavailable',followers,messages};
+}
 function stats(){
  const now=Date.now(),platforms=[],history=new Map();
  for(const id of ids){
   const rows=db.prepare('SELECT day,total,collected_at FROM followers WHERE platform=? AND total IS NOT NULL ORDER BY day').all(id);
   const last=rows.at(-1);
-  if(!last||!Number.isFinite(Date.parse(last.collected_at))||now-Date.parse(last.collected_at)>maxAge||Date.parse(last.collected_at)>now+60000||!Number.isSafeInteger(last.total)||last.total<0)return null;
+  if(!['fresh','stale'].includes(followerStatus(last,now).state))return null;
   history.set(id,new Map(rows.filter(x=>Number.isSafeInteger(x.total)&&x.total>=0).map(x=>[x.day,x.total])));
   const prev=rows.findLast(x=>x.day===minus(last.day,1));
   const week=rows.findLast(x=>x.day===minus(last.day,7));
@@ -31,7 +49,7 @@ function stats(){
  const sum=k=>platforms.reduce((a,x)=>a+x[k],0);
  const history30=Array.from({length:30},(_,i)=>{const d=minus(day(now),29-i);const totals=ids.map(id=>history.get(id).get(d));return totals.every(Number.isSafeInteger)?totals.reduce((a,n)=>a+n,0):null;});
  const dataAt=platforms.map(p=>p.collectedAt).sort()[0];
- const stale=now-Date.parse(dataAt)>staleAge||platforms.some(p=>p.day!==day(now));
+ const stale=platforms.some(p=>followerStatus({day:p.day,total:p.total,collected_at:p.collectedAt},now).state==='stale');
  const v=db.prepare("SELECT platform,title,views,likes,comments,favorites,shares,published_at FROM account_videos WHERE active=1 AND platform IN ('douyin','xhs') AND published_at IS NOT NULL AND views IS NOT NULL ORDER BY published_at DESC LIMIT 1").get();
  const latest=v?{title:names[v.platform]+' '+v.title,views:v.views,inter:[v.likes,v.comments,v.favorites,v.shares].reduce((a,n)=>a+(n??0),0),hours:Math.max(0,Math.floor((now-Date.parse(v.published_at))/3600000))}:null;
  return {name:'XUAN OS',fans:{total:sum('total'),today:sum('today'),week:sum('week'),todayKnown:!stale&&platforms.every(p=>p.todayKnown),weekKnown:!stale&&platforms.every(p=>p.weekKnown)},platforms,history30,stale,latest,messages:{douyin:messageBadges.read('douyin',now),xhs:messageBadges.read('xhs',now)},studio:readStudioSummary(process.env.XUAN_STUDIO_DB,process.env.XUAN_STUDIO_MODE),site:null,now:dataAt};
@@ -43,8 +61,9 @@ function auth(req){
 export function handler(req,res){
  res.setHeader('Content-Type','application/json; charset=utf-8');res.setHeader('Cache-Control','no-store');
  function send(code,obj){res.statusCode=code;res.end(JSON.stringify(obj));}
- if(req.method!=='GET'||!['/api/widget','/api/operations'].includes(req.url))return send(404,{error:'Not found'});
+ if(req.method!=='GET'||!['/api/widget','/api/operations','/api/health'].includes(req.url))return send(404,{error:'Not found'});
  if(!auth(req))return send(401,{error:'Unauthorized'});
+ if(req.url==='/api/health')return send(200,health());
  if(req.url==='/api/operations'){
   const ops=readOpsSummary(process.env.XUAN_OPS_MODE,process.env.XUAN_OPS_RUNTIME);
   return ops?send(200,ops):send(503,{error:'Operations unavailable'});
