@@ -4,3 +4,10 @@
 .source label{margin-top:8px}.source input,.source select,.source textarea{padding:8px 10px}.source .primary{margin-top:9px}.source .status{min-height:16px;margin:3px 0}.source .divider{margin:12px 0}
 
 .experiment{margin-top:14px;padding:16px;border:1px solid var(--line);border-left:3px solid var(--accent);background:var(--panel2)}.experiment h3{margin:0 0 8px;font-size:15px}.reviewtable button{font-size:11px;margin-top:8px;padding:5px 8px;min-height:28px}
+/* The draft library belongs to the existing studio visual system, not a new theme. */
+.draft-library{margin-bottom:18px}
+.library-controls{display:grid;grid-template-columns:minmax(180px,1fr) auto minmax(160px,1fr) auto auto;gap:10px;align-items:end}
+.library-controls label{margin:0}
+.library-controls button{white-space:nowrap;min-height:40px}
+@media(max-width:950px){.library-controls{grid-template-columns:1fr 1fr}.library-controls button:last-child{grid-column:1/-1}}
+@media(max-width:550px){.library-controls{grid-template-columns:1fr}.library-controls button{white-space:normal}}

@@ -18,6 +18,7 @@ test('demo mode produces template draft, blocks export and local model, displays
  const r=await post('/api/draft',{brief,mode:'template'});assert.equal(r.status,200);assert.equal((await r.json()).draft.provider,'template');
  assert.equal((await post('/api/draft',{brief,mode:'ollama',model:'qwen:7b'})).status,403);
  assert.equal((await post('/api/export',{confirm:true})).status,403);
+ assert.equal((await post('/api/workspace/distribution',{id:brief.id,hash:'0'.repeat(64)})).status,403);
  const c=await post('/api/compare',{mode:'demo'});assert.equal(c.status,200);const j=await c.json();assert.equal(j.source,'demo');assert.equal(j.platforms[0].status,'comparable');
 });
 import fs from 'node:fs';
@@ -38,10 +39,19 @@ test('HTTP template → reviewed export → real upstream calendar registration,
   const pv=await resJson(await call('/api/preview',data),200);
   assert.equal((await call('/api/export',{...data,hash:pv.hash,confirm:false})).status,400);
   assert.equal((await call('/api/export',{...data,hash:pv.hash,confirm:true})).status,201);
+  const missing=await resJson(await call('/api/workspace/distribution',{id:'nonexistent',hash:pv.hash}),200);
+  assert.equal(missing.status,'not_exported');
+  const pending=await resJson(await call('/api/workspace/distribution',{id:brief.id,hash:pv.hash}),200);
+  assert.equal(pending.status,'exported');
+  assert.equal((await resJson(await call('/api/workspace/distribution',{id:brief.id,hash:'0'.repeat(64)}),200)).status,'different_version');
+  assert.equal((await call('/api/register',{id:brief.id,confirm:true,hash:'0'.repeat(64)})).status,400);
   const one=await resJson(await call('/api/register',{id:brief.id,confirm:true}),200);
   const two=await resJson(await call('/api/register',{id:brief.id,confirm:true}),200);
   assert.equal(one.duplicate,false);assert.equal(two.duplicate,true);
+  assert.equal((await resJson(await call('/api/workspace/distribution',{id:brief.id,hash:pv.hash}),200)).status,'registered');
   assert.equal((await call('/api/export',{...data,hash:pv.hash,confirm:true})).status,400);
+  const planFile=path.join(dir,'publish.json'),plan=JSON.parse(fs.readFileSync(planFile,'utf8'));plan.name='tampered';fs.writeFileSync(planFile,JSON.stringify(plan));
+  assert.equal((await call('/api/workspace/distribution',{id:brief.id,hash:pv.hash})).status,400);
  }finally{await new Promise(r=>srv.close(r));if(path.dirname(path.resolve(runtime))===path.resolve(tmpdir())&&path.basename(runtime).startsWith('xuan-lab-http-'))fs.rmSync(runtime,{recursive:true,force:true});}
 });
 async function resJson(r,expected){assert.equal(r.status,expected);return r.json()}

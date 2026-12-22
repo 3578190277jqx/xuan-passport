@@ -5,11 +5,12 @@ import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {normalizeBrief,templateDraft,generateDraft,validateDraft,reviewHash,exportPlan,draftWarnings} from './content.mjs';
 import {demoReview,reviewExperiment} from './insights.mjs';
-import {registerPlan} from './registration.mjs';
+import {registerPlan,distributionStatus} from './registration.mjs';
+import {workspaceRequest,WorkspaceError} from './workspace.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url)),runtime=path.join(dir,'..','runtime');
 const files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
 const eq=(a,b)=>typeof a==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
-export function createLabHandler({token,demoOnly=false,projectRoot=path.join(runtime,'projects'),dbfile=path.join(runtime,'hub.db')}){
+export function createLabHandler({token,demoOnly=false,projectRoot=path.join(runtime,'projects'),dbfile=path.join(runtime,'hub.db'),workspaceFile=path.join(path.dirname(projectRoot),'lab-drafts.db')}){
  if(!token)throw new Error('Token required');
  let modelBusy=false;
  return async function handler(req,res){
@@ -25,11 +26,17 @@ export function createLabHandler({token,demoOnly=false,projectRoot=path.join(run
     if(req.url==='/')data=data.replace('__LAB_TOKEN__',token).replace('__DEMO_MODE__',String(demoOnly));
     res.writeHead(200,{'Content-Type':type});return res.end(data);
    }
-   if(req.method!=='POST'||!['/api/draft','/api/preview','/api/export','/api/register','/api/compare'].includes(req.url))return send(404,{error:'Not found'});
+   if(req.method!=='POST'||!['/api/draft','/api/preview','/api/export','/api/register','/api/compare','/api/workspace/list','/api/workspace/load','/api/workspace/save','/api/workspace/distribution'].includes(req.url))return send(404,{error:'Not found'});
    if(req.headers.origin!=='http://'+host||!eq(req.headers['x-lab-token'],token)||!(req.headers['content-type']||'').startsWith('application/json'))return send(403,{error:'Local session required'});
    let bytes=0,chunks=[];
    for await(const chunk of req){bytes+=chunk.length;if(bytes>131072){return send(413,{error:'Request too large'});}chunks.push(chunk);}
    const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+   if(req.url.startsWith('/api/workspace/')){
+    if(demoOnly)return send(403,{error:'Demo cannot access saved drafts'});
+    if(req.url==='/api/workspace/distribution')return send(200,distributionStatus(projectRoot,dbfile,body.id,body.hash));
+    const result=workspaceRequest(workspaceFile,req.url.split('/').at(-1),body);
+    return send(result.created===true?201:200,result);
+   }
    if(req.url==='/api/draft'){
     const brief=normalizeBrief(body.brief);
     if(body.mode==='template'){const draft=templateDraft(brief);return send(200,{brief,draft,warnings:draftWarnings(brief,draft)});}
@@ -51,13 +58,14 @@ export function createLabHandler({token,demoOnly=false,projectRoot=path.join(run
    if(req.url==='/api/register'){
     if(demoOnly)return send(403,{error:'Demo does not register'});
     if(body.confirm!==true)return send(400,{error:'Explicit registration required'});
-    return send(200,registerPlan(path.dirname(projectRoot),body.id));
+    return send(200,registerPlan(path.dirname(projectRoot),body.id,body.hash));
    }
    if(body.mode==='demo')return send(200,demoReview());
    if(demoOnly||body.mode!=='live')return send(403,{error:'Live comparison not enabled'});
    const report=reviewExperiment(dbfile,body.before,body.after,Number(body.days),'live');
    return report?send(200,report):send(404,{error:'No verified workbench data'});
   }catch(e){
+   if(e instanceof WorkspaceError)return send(e.status,{error:e.message});
    // Don't echo filesystem paths, secrets or arbitrary model output.
    const msg=e instanceof Error&&!(e.code||e.name==='SyntaxError')?e.message:'Invalid input, unavailable file or existing plan';
    if(!res.headersSent)send(400,{error:msg.slice(0,200)});else res.end();

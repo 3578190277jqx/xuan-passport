@@ -1,7 +1,7 @@
 const $=id=>document.getElementById(id);
 const token=document.querySelector('meta[name=lab-token]').content,demo=document.querySelector('meta[name=lab-demo]').content==='true';
 const names={douyin:'抖音',xhs:'小红书',bilibili:'B站'};
-let exportedId=null,draft=null,brief=null,hash=null,choices={douyin:0,xhs:0,bilibili:0};
+let exportedId=null,exportedHash=null,draft=null,brief=null,hash=null,choices={douyin:0,xhs:0,bilibili:0};
 const api=async(route,body)=>{
  const r=await fetch(route,{method:'POST',headers:{'Content-Type':'application/json','x-lab-token':token},body:JSON.stringify(body)});
  const j=await r.json();if(!r.ok)throw new Error(j.error||'请求失败');return j;
@@ -9,7 +9,7 @@ const api=async(route,body)=>{
 function status(id,msg,error=false){$(id).textContent=msg;$(id).classList.toggle('error',error)}
 function currentBrief(){return {id:$('id').value,topic:$('topic').value,audience:$('audience').value,goal:$('goal').value,facts:$('facts').value.split('\n').map(s=>s.trim()).filter(Boolean),schedule:$('schedule').value+':00+08:00'}}
 const assets=()=>({video:$('video').value,covers:{'3x4':$('cover3').value,'4x3':$('cover4').value,'16x9':$('cover16').value}});
-function resetApproval(){exportedId=null;register.disabled=true;hash=null;$('confirmed').checked=false;$('confirmed').disabled=true;$('export').disabled=true;status('exportstatus','');}
+function resetApproval(){exportedId=null;exportedHash=null;register.disabled=true;hash=null;$('confirmed').checked=false;$('confirmed').disabled=true;$('export').disabled=true;status('exportstatus','');}
 function node(tag,txt,cls){const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e}
 function drawDraft(){
  const root=$('variants');root.className='variantgrid';root.replaceChildren();
@@ -42,13 +42,13 @@ $('preview').addEventListener('click',async()=>{
 });
 $('confirmed').addEventListener('change',()=>{$('export').disabled=demo||!hash||!$('confirmed').checked});
 $('export').addEventListener('click',async()=>{
- if(!hash||!$('confirmed').checked)return;$('export').disabled=true;
- try{const r=await api('/api/export',{...payload(),hash,confirm:true});status('exportstatus','已写入 '+r.projectId+'/publish.json；未上传或发布。');exportedId=r.projectId;register.disabled=false;$('confirmed').checked=false;$('confirmed').disabled=true;hash=null}
+ if(!hash||!$('confirmed').checked)return;const submittedHash=hash,submittedSnapshot=JSON.stringify(payload());$('export').disabled=true;
+ try{const r=await api('/api/export',{...payload(),hash,confirm:true});status('exportstatus','已写入 '+r.projectId+'/publish.json；未上传或发布。');if(submittedSnapshot===JSON.stringify(payload())){exportedId=r.projectId;exportedHash=submittedHash;register.disabled=false;}$('confirmed').checked=false;$('confirmed').disabled=true;hash=null}
  catch(e){status('exportstatus',e.message,true);$('export').disabled=false}
 });
 $('register').addEventListener('click',async()=>{
  if(!exportedId||demo)return;$('register').disabled=true;
- try{const r=await api('/api/register',{id:exportedId,confirm:true});status('exportstatus',r.duplicate?'计划已存在，没有重复登记。':'麦田日历已登记三平台待发布任务，未上传或发布。')}
+ try{const r=await api('/api/register',{id:exportedId,hash:exportedHash,confirm:true});status('exportstatus',r.duplicate?'计划已存在，没有重复登记。':'麦田日历已登记三平台待发布任务，未上传或发布。')}
  catch(e){status('exportstatus',e.message,true);$('register').disabled=false}
 });
 const n=v=>v===null||v===undefined?'—':Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2});
@@ -72,3 +72,91 @@ async function compare(mode){
  catch(e){root.textContent=e.message}finally{$('demoReview').disabled=false;$('liveReview').disabled=demo}
 }
 $('demoReview').addEventListener('click',()=>compare('demo'));$('liveReview').addEventListener('click',()=>compare('live'));
+// Durable workspace: never persist approval flags; loading always requires a new review.
+let loadedProject=null,headRevision=0,viewRevision=0,savedSnapshot=null,libraryBusy=false;
+const libraryStatus=(msg,err=false)=>status('libraryStatus',msg,err);
+const libSnapshot=()=>draft?JSON.stringify(payload()):null;
+function syncLibrary(){
+ $('saveDraft').disabled=demo||libraryBusy||!draft||$('generate').disabled;
+ $('loadProject').disabled=demo||libraryBusy||!$('savedProject').value||$('generate').disabled;
+ $('loadVersion').disabled=demo||libraryBusy||!$('savedVersion').value||$('savedProject').value!==loadedProject||$('generate').disabled;
+ const editing=loadedProject&&draft&&brief.id===loadedProject;
+ $('savedRevision').textContent=editing?('v'+viewRevision+' / latest v'+headRevision+(libSnapshot()!==savedSnapshot?' · 未保存修改':'')):'未保存';
+ $('saveDraft').textContent=editing&&viewRevision<headRevision?'恢复此版本为新版本':'保存新版本';
+}
+function replaceOptions(select,items,placeholder){
+ select.replaceChildren(new Option(placeholder,''));
+ for(const [value,label] of items)select.append(new Option(label,String(value)));
+}
+async function refreshProjects(){
+ const previous=$('savedProject').value;
+ const r=await api('/api/workspace/list',{});
+ replaceOptions($('savedProject'),r.projects.map(p=>[p.id,p.topic+' · '+p.id+' · v'+p.revision]),'选择作品');
+ if(r.projects.some(p=>p.id===previous))$('savedProject').value=previous;
+}
+function restoreForm(r){
+ const b=r.brief;
+ for(const k of ['id','topic','audience','goal'])$(k).value=b[k];
+ $('facts').value=b.facts.join('\n');
+ $('schedule').value=new Date(Date.parse(b.schedule)+8*3600000).toISOString().slice(0,16);
+ $('video').value=r.assets.video;$('cover3').value=r.assets.covers['3x4'];$('cover4').value=r.assets.covers['4x3'];$('cover16').value=r.assets.covers['16x9'];
+ brief=b;draft=r.draft;choices=r.choices;
+ resetApproval();drawDraft();
+ loadedProject=b.id;headRevision=r.latestRevision;viewRevision=r.revision;
+ savedSnapshot=libSnapshot();
+ $('savedProject').value=b.id;
+ replaceOptions($('savedVersion'),r.history.map(v=>[v.revision,'v'+v.revision+' · '+new Date(v.updatedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})]),'选择版本');
+ $('savedVersion').value=String(r.revision);
+}
+async function reconcileDistribution(r){
+ const snapshot=libSnapshot();
+ try{
+  const d=await api('/api/workspace/distribution',{id:r.brief.id,hash:r.hash});
+  if(snapshot!==libSnapshot())return;
+  if(d.status==='exported'){
+   exportedId=r.brief.id;exportedHash=r.hash;register.disabled=false;
+   status('exportstatus','此版本此前已审核导出，尚未登记。可继续登记至麦田日历；不会自动发布。');
+  }else if(d.status==='registered'){
+   status('exportstatus','此版本已在麦田日历登记，未重复登记。登记不代表已发布。');
+  }else if(d.status==='different_version'){
+   status('exportstatus','该作品已导出其他版本，不能覆盖现有分发计划。若需重新发布，请使用新作品 ID。',true);
+  }
+ }catch(e){status('exportstatus','无法核对已导出的计划：'+e.message,true)}
+}
+async function loadRevision(id,revision){
+ if(draft&&libSnapshot()!==savedSnapshot&&!window.confirm('当前草稿有未保存的修改。确定载入其他版本？'))return;
+ libraryBusy=true;syncLibrary();
+ const snapshot=libSnapshot(),form=JSON.stringify(currentBrief());
+ try{
+  const r=await api('/api/workspace/load',{id,...(revision===undefined?{}:{revision})});
+  if(snapshot!==libSnapshot()||form!==JSON.stringify(currentBrief()))throw new Error('当前编辑已改变，请重新载入。');
+  restoreForm(r);await reconcileDistribution(r);
+  libraryStatus('已载入 v'+r.revision+'，需要重新审核。旧版本可以另存为新版本。');
+ }catch(e){libraryStatus(e.message,true)}finally{libraryBusy=false;syncLibrary()}
+}
+$('savedProject').addEventListener('change',syncLibrary);
+$('savedVersion').addEventListener('change',syncLibrary);
+$('loadProject').addEventListener('click',()=>loadRevision($('savedProject').value));
+$('loadVersion').addEventListener('click',()=>loadRevision($('savedProject').value,Number($('savedVersion').value)));
+$('saveDraft').addEventListener('click',async()=>{
+ if(!draft||demo||libraryBusy)return;
+ const data=JSON.parse(libSnapshot()),snapshot=libSnapshot(),expected=data.brief.id===loadedProject?headRevision:0;
+ libraryBusy=true;syncLibrary();
+ try{
+  const r=await api('/api/workspace/save',{...data,expectedRevision:expected});
+  loadedProject=r.id;headRevision=viewRevision=r.revision;savedSnapshot=snapshot;
+  await refreshProjects();$('savedProject').value=r.id;
+  const loaded=await api('/api/workspace/load',{id:r.id});
+  headRevision=loaded.latestRevision;
+  replaceOptions($('savedVersion'),loaded.history.map(v=>[v.revision,'v'+v.revision+' · '+new Date(v.updatedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})]),'选择版本');
+  $('savedVersion').value=String(r.revision);
+  // If another writer committed after our save, do not let this tab overwrite it.
+  if(headRevision!==r.revision)headRevision=r.revision;
+  libraryStatus((r.created?'已保存新版本 v':'内容未变化，仍为 v')+r.revision+'。未发布。');
+ }catch(e){libraryStatus(e.message,true)}finally{libraryBusy=false;syncLibrary()}
+});
+document.querySelector('main').addEventListener('input',()=>queueMicrotask(syncLibrary));
+document.querySelector('main').addEventListener('change',()=>queueMicrotask(syncLibrary));
+new MutationObserver(syncLibrary).observe($('generate'),{attributes:true,attributeFilter:['disabled']});
+if(!demo)refreshProjects().then(syncLibrary).catch(e=>libraryStatus(e.message,true));
+else{libraryStatus('演示模式不访问本地草稿库。');$('savedProject').disabled=true;$('savedVersion').disabled=true;syncLibrary()}

@@ -1,0 +1,52 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import {tmpdir} from 'node:os';
+import {createLabHandler} from '../../studio/lab/server.mjs';
+const token='local-test';
+const brief={id:'synthetic-draft',topic:'Test topic',audience:'Students',goal:'Learn',facts:['Test fact one','Test fact two'],schedule:'2027-01-01T18:00:00+08:00'};
+const choices={douyin:0,xhs:1,bilibili:0};
+const assets={video:'video.mp4',covers:{'3x4':'three.png','4x3':'four.png','16x9':'wide.jpg'}};
+async function fixture(demoOnly,fn){
+ const dir=fs.mkdtempSync(path.join(tmpdir(),'xuan-workspace-'));
+ const opts={token,demoOnly,projectRoot:path.join(dir,'projects'),dbfile:path.join(dir,'hub.db'),workspaceFile:path.join(dir,'drafts.db')};
+ let server,url;
+ async function start(){server=http.createServer(createLabHandler(opts));await new Promise(r=>server.listen(0,'127.0.0.1',r));url='http://127.0.0.1:'+server.address().port;}
+ async function stop(){await new Promise(r=>server.close(r));server=null;}
+ async function post(route,data,status=200){const r=await fetch(url+route,{method:'POST',headers:{'Content-Type':'application/json',Origin:url,'x-lab-token':token},body:JSON.stringify(data)});assert.equal(r.status,status);return r.json();}
+ try{await start();await fn({post,restart:async()=>{await stop();await start()},dir});}
+ finally{if(server)await stop();fs.rmSync(dir,{recursive:true,force:true});}
+}
+test('draft revisions survive restart, history can be read, duplicate save is idempotent and stale edits cannot overwrite',async()=>{
+ await fixture(false,async({post,restart,dir})=>{
+ const {draft}=await post('/api/draft',{brief,mode:'template'});
+ const data={brief,draft,choices,assets};
+ const v1=await post('/api/workspace/save',{...data,expectedRevision:0},201);
+ assert.equal(v1.revision,1);
+ const same=await post('/api/workspace/save',{...data,expectedRevision:1});assert.equal(same.revision,1);
+ draft.platforms.douyin.title='Changed title';
+ const v2=await post('/api/workspace/save',{...data,expectedRevision:1},201);assert.equal(v2.revision,2);
+ await restart();
+ const list=await post('/api/workspace/list',{});assert.equal(list.projects.length,1);assert.equal(list.projects[0].revision,2);
+ const latest=await post('/api/workspace/load',{id:brief.id});assert.equal(latest.draft.platforms.douyin.title,'Changed title');assert.equal(latest.history.length,2);
+ const old=await post('/api/workspace/load',{id:brief.id,revision:1});assert.notEqual(old.draft.platforms.douyin.title,'Changed title');
+ await post('/api/workspace/save',{...old,expectedRevision:1},409);
+ const restored=await post('/api/workspace/save',{...old,expectedRevision:2},201);assert.equal(restored.revision,3);
+ assert.equal(fs.existsSync(path.join(dir,'hub.db')),false);assert.equal(fs.existsSync(path.join(dir,'projects')),false);
+ });
+});
+test('demo mode cannot persist or read local drafts; invalid inputs never create a revision',async()=>{
+ await fixture(true,async({post,dir})=>{
+ await post('/api/workspace/list',{},403);await post('/api/workspace/load',{id:brief.id},403);
+ await post('/api/workspace/save',{brief,expectedRevision:0},403);
+ assert.equal(fs.existsSync(path.join(dir,'drafts.db')),false);
+ });
+ await fixture(false,async({post})=>{
+ await post('/api/workspace/save',{brief,expectedRevision:0},400);
+ assert.deepEqual((await post('/api/workspace/list',{})).projects,[]);
+ await post('/api/workspace/load',{id:'../secret'},400);
+ await post('/api/workspace/load',{id:brief.id},404);
+ });
+});

@@ -68,11 +68,11 @@ export async function generateDraft(input,model,client=fetch){
  if(!only(parsed,['platforms']))throw new Error('Unexpected model fields');
  return validateDraft(b,{provider:'ollama:'+model,platforms:parsed.platforms});
 }
-function normalizedChoices(c){
+export function normalizedChoices(c){
  if(!only(c,PLATFORMS)||PLATFORMS.some(p=>c[p]!==0&&c[p]!==1))throw new Error('Pick one hook per platform');
  return Object.fromEntries(PLATFORMS.map(p=>[p,c[p]]));
 }
-function normalizedAssets(a){
+export function normalizedAssets(a){
  if(!only(a,['video','covers'])||!only(a.covers,['3x4','4x3','16x9']))throw new Error('Video and three cover files required');
  const file=(v,rx)=>{if(typeof v!=='string'||!/^[-\p{L}\p{N}_ ./]+$/u.test(v)||v.split('/').some(x=>!x||x==='.'||x==='..')||!rx.test(v))throw new Error('Use relative media paths');return v;};
  return {video:file(a.video,/\.mp4$/i),covers:Object.fromEntries(['3x4','4x3','16x9'].map(k=>[k,file(a.covers[k],/\.(png|jpe?g)$/i)]))};

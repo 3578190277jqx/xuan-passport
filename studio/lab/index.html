@@ -4,6 +4,17 @@
 <body><header><div class="brand"><span class="mark" aria-hidden="true"></span><strong>XUAN / STUDIO</strong><span class="sub">内容实验室</span></div><div class="scope"><i></i><span id="scope">本机工作区</span><a href="http://127.0.0.1:8790/" target="_blank" rel="noopener noreferrer">麦田分发工作台 ↗</a></div></header>
 <main><div class="title"><div><h1>从素材到分发计划</h1><p>一个真实素材库 · 三个平台 · 两种开头 · 人工确认后进入麦田</p></div><span class="chip" id="stage">01 / 素材准备</span></div>
 <div class="steps"><span class="active">01 素材</span><span>02 平台文案</span><span>03 审核与导出</span><span>04 同龄复盘</span></div>
+<section class="panel draft-library" aria-labelledby="library-title">
+ <div class="row"><div><h2 id="library-title">草稿库 / REVISION HISTORY</h2><p class="muted">草稿与历史版本保存在本机数据库。保存不等于审核、登记或发布。</p></div><span class="chip" id="savedRevision">未保存</span></div>
+ <div class="library-controls">
+  <label>已保存作品<select id="savedProject"><option value="">选择作品</option></select></label>
+  <button id="loadProject">载入最新版本</button>
+  <label>历史版本<select id="savedVersion"><option value="">先载入作品</option></select></label>
+  <button id="loadVersion" disabled>查看此版本</button>
+  <button class="primary" id="saveDraft" disabled>保存新版本</button>
+ </div>
+ <p id="libraryStatus" class="status" role="status"></p>
+</section>
 <div class="workspace">
 <section class="panel source"><h2>01 / 素材简报</h2><p class="muted">每行一条已核实事实。初始内容为示例，不是你的账号数据。</p><button class="primary" id="generate">生成三平台草案</button><p id="genstatus" role="status" class="status"></p>
 <label>作品编号<input id="id" value="local-rag-demo" maxlength="64"></label>
