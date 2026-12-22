@@ -10,6 +10,7 @@ import { close } from './readonly-driver.mjs';
 import { closeConnection } from './chrome-shim.mjs';
 import { createBadgeStore,readDouyinBadge,readXhsBadge } from './message-badge.mjs';
 import {readStudioSummary} from './studio-summary.mjs';
+import {readOpsSummary} from './ops-summary.mjs';
 export {readStudioSummary};
 export const messageBadges=createBadgeStore();
 const names={douyin:'抖音',xhs:'小红书'}, ids=Object.keys(names);
@@ -42,8 +43,12 @@ function auth(req){
 export function handler(req,res){
  res.setHeader('Content-Type','application/json; charset=utf-8');res.setHeader('Cache-Control','no-store');
  function send(code,obj){res.statusCode=code;res.end(JSON.stringify(obj));}
- if(req.method!=='GET'||req.url!=='/api/widget')return send(404,{error:'Not found'});
+ if(req.method!=='GET'||!['/api/widget','/api/operations'].includes(req.url))return send(404,{error:'Not found'});
  if(!auth(req))return send(401,{error:'Unauthorized'});
+ if(req.url==='/api/operations'){
+  const ops=readOpsSummary(process.env.XUAN_OPS_MODE,process.env.XUAN_OPS_RUNTIME);
+  return ops?send(200,ops):send(503,{error:'Operations unavailable'});
+ }
  const s=stats();if(!s)return send(503,{error:'Waiting for fresh data from both platforms'});
  return send(200,s);
 }

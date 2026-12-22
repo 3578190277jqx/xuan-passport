@@ -9,6 +9,7 @@ import {createLabHandler} from '../../studio/lab/server.mjs';
 import {makeConfig} from '../../studio/policy.mjs';
 import {templateDraft} from '../../studio/lab/content.mjs';
 import {makeMedia} from './media-fixture.mjs';
+import {readOpsSummary} from '../src/ops-summary.mjs';
 const token='ops-test';
 const brief={id:'scheduled-post',topic:'Synthetic tutorial',audience:'Students',goal:'Explain',facts:['Verified synthetic fact'],schedule:'2027-01-02T00:30:00+08:00'};
 const choices={douyin:0,xhs:0,bilibili:0},assets={video:'video.mp4',covers:{'3x4':'three.png','4x3':'four.png','16x9':'wide.jpg'}};
@@ -48,6 +49,11 @@ test('board aggregates latest drafts and reviewed exports without creating datab
   fs.appendFileSync(path.join(project,assets.video),Buffer.from('change'));
   b=await board();assert.equal(b.rows.find(r=>r.id===brief.id).media.state,'changed');
   assert.equal(b.summary.total,2);assert.equal(b.summary.platformAttention,2);
+  // Runtime filename contract matches the public widget adapter.
+  fs.copyFileSync(workspaceFile,path.join(dir,'lab-drafts.db'));
+  const summary=readOpsSummary('live',dir,Date.parse('2027-01-01T16:00:00Z'));
+  assert.deepEqual(summary,{source:'live',total:2,drafts:1,exported:0,attention:2,platformAttention:2,overdue:1,reviewDue:0});
+  assert.ok(!JSON.stringify(summary).includes('Synthetic'));
   assert.ok(!JSON.stringify(b).includes(dir));
  }finally{await new Promise(r=>server.close(r));fs.rmSync(dir,{recursive:true,force:true});}
 });

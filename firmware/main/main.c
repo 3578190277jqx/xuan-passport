@@ -5,6 +5,7 @@
 #include <limits.h>
 #include "retry_policy.h"
 #include "studio_policy.h"
+#include "ops_policy.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -203,16 +204,19 @@ static const char *signedc(int v, char *buf)
 }
 
 // ---------- 界面 ----------
-enum { PG_OVERVIEW, PG_PLATS, PG_LATEST, PG_MESSAGES, PG_STUDIO, PG_SITE, PG_REVENUE, PG_COUNT };
+enum { PG_OVERVIEW, PG_PLATS, PG_LATEST, PG_MESSAGES, PG_STUDIO, PG_OPS, PG_SITE, PG_REVENUE, PG_COUNT };
 static lv_obj_t *pages[PG_COUNT], *dots[PG_COUNT], *lbl_status, *lbl_batt, *batt_fill, *wifi_dot, *splash, *splash_msg;
 static int cur_page;
-static int visible_pages = 5; // site/revenue only when an actual site is configured
+static int visible_pages = 6; // site/revenue only when an actual site is configured
 // 各页控件
 static lv_obj_t *ov_total, *ov_today, *ov_week, *ov_bar, *ov_legend[4];
 static lv_obj_t *pl_card;
 static lv_obj_t *la_when, *la_title, *la_views, *la_inter;
 static lv_obj_t *msg_value[2], *msg_status[2];
 static lv_obj_t *studio_status, *studio_value[XUAN_STUDIO_COUNT];
+static lv_obj_t *ops_status, *ops_value[XUAN_OPS_COUNT];
+static int ops_source, ops_counts[XUAN_OPS_COUNT];
+static bool ops_fresh;
 static lv_obj_t *st_name, *st_users, *st_reg, *st_vip;
 static lv_obj_t *rv_lock, *rv_open, *rv_amount, *rv_dots[8], *rv_hint;
 static bool rv_unlocked, rv_input;
@@ -346,6 +350,31 @@ static void render_studio(bool connected)
         lv_obj_align(studio_value[i],LV_ALIGN_TOP_RIGHT,-16,68+i*29);
     }
 }
+static void build_ops(lv_obj_t *pg)
+{
+    static const char *labels[]={"Draft review","To register","Work alerts","Platform alerts","Overdue","Review due"};
+    lv_obj_t *c=card(pg,0,248);
+    text(c,&lv_font_montserrat_20,C_T1,16,12,"XUAN / TODO");
+    ops_status=text(c,&lv_font_montserrat_14,C_T3,16,41,"NOT CONNECTED");
+    for(int i=0;i<XUAN_OPS_COUNT;i++){
+        int y=65+i*29;
+        box(c,16,y,188,1,C_LINE,0);
+        text(c,&lv_font_montserrat_14,C_T2,16,y+6,labels[i]);
+        ops_value[i]=text(c,&f_num22,C_T1,0,0,"--");
+        lv_obj_align(ops_value[i],LV_ALIGN_TOP_RIGHT,-16,y+3);
+    }
+}
+static void render_ops(void)
+{
+    const char *label=!ops_source?"NOT CONNECTED":ops_source==1?(ops_fresh?"DEMO / WORKS":"DEMO / CACHED"):(ops_fresh?"LIVE / WORKS":"LIVE / CACHED");
+    lv_label_set_text(ops_status,label);
+    lv_obj_set_style_text_color(ops_status,lv_color_hex(ops_source&&ops_fresh?C_ACCENT:C_T3),0);
+    for(int i=0;i<XUAN_OPS_COUNT;i++){
+        if(ops_source)lv_label_set_text_fmt(ops_value[i],"%d",ops_counts[i]);else lv_label_set_text(ops_value[i],"--");
+        lv_obj_set_style_text_color(ops_value[i],lv_color_hex(!ops_source||!ops_fresh?C_T3:ops_counts[i]>0?(i==3||i==4?C_CRIT:C_WARM):C_T1),0);
+        lv_obj_align(ops_value[i],LV_ALIGN_TOP_RIGHT,-16,68+i*29);
+    }
+}
 static void build_site(lv_obj_t *pg)
 {
     lv_obj_t *c = card(pg, 0, 248);
@@ -420,6 +449,8 @@ static void show_page(int p)
     if (p < 0 || p >= visible_pages) p = 0;
     if (cur_page == PG_REVENUE && p != PG_REVENUE) rv_relock();
     cur_page = p;
+    // Allow offline navigation without falsely rendering zero social values.
+    if(splash&&p!=PG_OVERVIEW){lv_obj_delete(splash);splash=NULL;}
     for (int i = 0; i < PG_COUNT; i++) {
         if (i == p) {
             lv_obj_remove_flag(pages[i], LV_OBJ_FLAG_HIDDEN);
@@ -450,7 +481,7 @@ static void build_ui(void)
     box(s, 223, 18, 3, 6, 0xb4b4bb, 1);
     lbl_batt = NULL;
     // 内容区
-    void (*build[PG_COUNT])(lv_obj_t *) = {build_overview, build_plats, build_latest, build_messages, build_studio, build_site, build_revenue};
+    void (*build[PG_COUNT])(lv_obj_t *) = {build_overview, build_plats, build_latest, build_messages, build_studio, build_ops, build_site, build_revenue};
     for (int i = 0; i < PG_COUNT; i++) {
         pages[i] = box(s, 10, 44, 220, 250, C_BG, 0);
         lv_obj_set_style_bg_opa(pages[i], LV_OPA_TRANSP, 0);
@@ -536,7 +567,7 @@ static void render(void)
 {
     char a[24], b[24];
     if (D.magic != DATA_MAGIC) return;
-    int count = (!D.demo && D.has_site) ? PG_COUNT : 5;
+    int count = (!D.demo && D.has_site) ? PG_COUNT : 6;
     if (count != visible_pages) {
         visible_pages = count;
         show_page(cur_page < visible_pages ? cur_page : 0);
@@ -932,6 +963,50 @@ static const char *fetch(void)
     return NULL;
 }
 
+// Separate authenticated aggregate route, independent from social history.
+static void fetch_ops(bool wifi_ok)
+{
+    int source=0,counts[XUAN_OPS_COUNT]={0};
+    bool received=false;
+    if(wifi_ok&&cfg_host[0]&&cfg_token[0]){
+        char url[128];
+        snprintf(url,sizeof url,"%s%s/api/operations",strstr(cfg_host,"://")?"":"https://",cfg_host);
+        http_buf=malloc(HTTP_MAX);
+        if(http_buf){
+            http_len=0;http_overflow=false;
+            esp_http_client_config_t hc={.url=url,.event_handler=on_http,.crt_bundle_attach=esp_crt_bundle_attach,.timeout_ms=4000};
+            esp_http_client_handle_t c=esp_http_client_init(&hc);
+            if(c){
+                esp_http_client_set_header(c,"x-widget-token",cfg_token);
+                esp_err_t err=esp_http_client_perform(c);
+                int code=esp_http_client_get_status_code(c);
+                esp_http_client_cleanup(c);
+                if(err==ESP_OK&&!http_overflow&&code==200){
+                    http_buf[http_len]=0;
+                    cJSON *j=cJSON_Parse(http_buf);
+                    const char *keys[]={"drafts","exported","attention","platformAttention","overdue","reviewDue"};
+                    cJSON *src=cJSON_GetObjectItem(j,"source"),*total=cJSON_GetObjectItem(j,"total");
+                    double values[XUAN_OPS_COUNT];bool valid=cJSON_IsString(src)&&cJSON_IsNumber(total);
+                    for(int i=0;i<XUAN_OPS_COUNT;i++){
+                        cJSON *v=cJSON_GetObjectItem(j,keys[i]);
+                        if(!cJSON_IsNumber(v)){valid=false;values[i]=-1;}else values[i]=v->valuedouble;
+                    }
+                    if(valid&&xuan_ops_valid(values,total->valuedouble)){
+                        source=!strcmp(src->valuestring,"demo")?1:!strcmp(src->valuestring,"live")?2:0;
+                        if(source){received=true;for(int i=0;i<XUAN_OPS_COUNT;i++)counts[i]=(int)values[i];}
+                    }
+                    cJSON_Delete(j);
+                }
+            }
+            free(http_buf);http_buf=NULL;
+        }
+    }
+    lvgl_port_lock(0);
+    ops_fresh=received;
+    if(received){ops_source=source;memcpy(ops_counts,counts,sizeof counts);}
+    render_ops();
+    lvgl_port_unlock();
+}
 static volatile bool want_refresh = true;
 static volatile int64_t last_input_us;
 static void net_task(void *arg)
@@ -965,6 +1040,7 @@ static void net_task(void *arg)
                 } else {
                     failures = 0;
                 }
+                fetch_ops(ok);
             }
             previous_wifi = wifi_up;
             next_try = esp_timer_get_time() + (int64_t)xuan_retry_seconds(failures) * 1000000;
@@ -1171,6 +1247,9 @@ void app_main(void)
     build_ui();
     if (demo_mode) {
         load_demo();
+        ops_source=1;ops_fresh=true;
+        const int demo_ops[]={1,1,3,2,1,1};memcpy(ops_counts,demo_ops,sizeof demo_ops);
+        render_ops();
         render();
     } else if (D.magic == DATA_MAGIC && !D.demo) {
         render();

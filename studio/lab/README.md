@@ -67,3 +67,9 @@ node studio/lab/server.mjs --serve --demo-only
 - 实验复盘提醒依据实际记录的对应平台发布时间和实验卡指定 1/3/7 天窗口，不以计划时间代替真实发布时间；无真实样本时不生成复盘结果。
 - 数据源缺失、凭据损坏、任务不完整均保留已知事实并提示；只读查询不创建数据库，不读账号凭据、浏览器、私信正文或平台链接。示例模式为独立合成数据。
 - 32 项自动化测试覆盖运营聚合与窗口、过期/异常、版本冲突、素材大小变化、实际发布复盘与结果保存等。真实账号与服务仍暂停。
+
+## ESP32 operations page (XUAN / TODO)
+
+The sixth screen reads the independent authenticated GET /api/operations endpoint on the existing widget host. It presents six counts: draft review, exported waiting registration, works with alerts, platform task alerts, overdue works and due experiments. These categories overlap, and platform alerts count tasks, not works. The social widget may be unavailable while this read-only endpoint is healthy. Missing, disabled or failed requests show NOT CONNECTED or a gray CACHED label instead of fabricated zeros. The separate native CREATOR STUDIO page retains its original task counts.
+
+Opt-in only, no real collection or publishing is required. From the backend working directory, set XUAN_OPS_MODE=live and XUAN_OPS_RUNTIME to the absolute studio/runtime directory; use XUAN_OPS_MODE=demo for synthetic data, without reading live workspace files. Keep XUAN_SYNC unset to avoid social collection. Use the existing widget token, bind only to the appropriate trusted LAN interface for the device, and never expose either endpoint to the public internet. Firmware page 5 (zero-based) selects the operations screen. Existing NVS configuration and other pages are retained during app-only update.
