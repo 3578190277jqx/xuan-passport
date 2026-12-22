@@ -50,6 +50,11 @@
 <section class="panel output"><div class="row"><div><h2>02 / 平台与开头实验</h2><p class="muted" id="provider">等待生成草案</p></div><span class="chip">人工审核</span></div>
 <div id="variants" class="empty">先生成草案。每个平台有两种开头、文案和可核实的素材引用。</div>
 <div class="divider"></div><h2>03 / 审核版本并导出</h2><p class="muted">将真实素材放进 studio/runtime/projects/&lt;作品编号&gt;，填写相对文件名；导出只创建 publish.json，不发布。</p>
+<div class="asset-picker">
+ <div class="row"><div><strong>本地素材库 / ASSETS</strong><p class="note">按当前作品编号查找本地 MP4、PNG、JPG 素材，不读取其他作品，不上传文件。</p></div><button id="assetScan" type="button">查找素材</button></div>
+ <p id="assetStatus" class="status" role="status">点击查找后选择要使用的素材。</p>
+ <div id="assetResults" class="asset-results"></div>
+</div>
 <div class="assetgrid"><label>视频<input id="video" value="video.mp4"></label><label>小红书封面 3:4<input id="cover3" value="cover-3x4.png"></label><label>抖音封面 4:3<input id="cover4" value="cover-4x3.png"></label><label>B站封面 16:9<input id="cover16" value="cover-16x9.jpg"></label></div>
 <div id="mediaReport" class="note">锁定文案时检查实际视频、封面和文件摘要。这里只做本地预检，不代表平台已接受素材。</div>
 <div class="actions"><button id="preview" disabled>锁定当前文案版本</button><label class="check"><input type="checkbox" id="confirmed" disabled> 我已核对事实、选中开头和文案</label><button id="export" disabled>导出到本地项目</button><button id="register" disabled>登记至麦田日历</button></div>

@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import {tmpdir} from 'node:os';
+import {createLabHandler} from '../../studio/lab/server.mjs';
+const token='synthetic-catalog-test';
+async function withCatalog(fn,demoOnly=false){
+ const runtime=fs.mkdtempSync(path.join(tmpdir(),'xuan-catalog-'));
+ const projectRoot=path.join(runtime,'projects'),dir=path.join(projectRoot,'test-work');
+ fs.mkdirSync(dir,{recursive:true});
+ const server=http.createServer(createLabHandler({token,demoOnly,runtimeRoot:runtime}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ const root='http://127.0.0.1:'+server.address().port;
+ const call=(body,headers={})=>fetch(root+'/api/assets/list',{method:'POST',headers:{Origin:root,'Content-Type':'application/json','x-lab-token':token,...headers},body:JSON.stringify(body)});
+ try{await fn({runtime,dir,projectRoot,call})}
+ finally{await new Promise(r=>server.close(r));if(path.dirname(path.resolve(runtime))===path.resolve(tmpdir())&&path.basename(runtime).startsWith('xuan-catalog-'))fs.rmSync(runtime,{recursive:true,force:true});}
+}
+test('catalog lists only bounded local project media candidates without reading content or creating files',async()=>withCatalog(async({runtime,dir,projectRoot,call})=>{
+ fs.writeFileSync(path.join(dir,'clip.mp4'),'not a valid video');fs.writeFileSync(path.join(dir,'cover.png'),'fake image');
+ fs.writeFileSync(path.join(dir,'empty.jpg'),'');fs.writeFileSync(path.join(dir,'config.json'),'secret');
+ fs.writeFileSync(path.join(dir,'bad#name.jpg'),'x');fs.mkdirSync(path.join(dir,'nested'));
+ fs.writeFileSync(path.join(dir,'nested','nested.mp4'),'x');
+ fs.mkdirSync(path.join(projectRoot,'other'));fs.writeFileSync(path.join(projectRoot,'other','private.mp4'),'x');
+ fs.symlinkSync(path.join(projectRoot,'other'),path.join(dir,'linked.mp4'),'junction');
+ const before=fs.readdirSync(dir);
+ assert.equal((await call({id:'test-work'},{'x-lab-token':''})).status,403);
+ assert.equal((await call({id:'test-work'},{Origin:'http://other.example'})).status,403);
+ assert.equal((await call({id:'../other'})).status,400);
+ let r=await call({id:'missing-project'});assert.equal(r.status,200);assert.equal((await r.json()).state,'missing_project');
+ assert.equal(fs.existsSync(path.join(projectRoot,'missing-project')),false);
+ r=await call({id:'test-work'});assert.equal(r.status,200);
+ const result=await r.json();assert.equal(result.state,'ready');assert.equal(result.truncated,false);
+ assert.deepEqual(result.files,[{name:'clip.mp4',kind:'video',size:17},{name:'cover.png',kind:'cover',size:10}]);
+ assert.equal(JSON.stringify(result).includes(runtime),false);
+ assert.deepEqual(fs.readdirSync(dir),before);
+ assert.equal(fs.existsSync(path.join(runtime,'hub.db')),false);
+ for(let i=0;i<90;i++)fs.writeFileSync(path.join(dir,'clip'+String(i).padStart(2,'0')+'.mp4'),'x');
+ r=await call({id:'test-work'});const capped=await r.json();assert.equal(capped.files.length,64);assert.equal(capped.truncated,true);
+}));
+test('demo catalog cannot disclose live files',async()=>withCatalog(async({dir,call})=>{
+ fs.writeFileSync(path.join(dir,'private.mp4'),'x');
+ assert.equal((await call({id:'test-work'})).status,403);
+},true));

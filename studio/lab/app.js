@@ -97,6 +97,7 @@ async function refreshProjects(){
 function restoreForm(r){
  const b=r.brief;
  for(const k of ['id','topic','audience','goal'])$(k).value=b[k];
+ clearAssetCatalog();
  $('facts').value=b.facts.join('\n');
  $('schedule').value=new Date(Date.parse(b.schedule)+8*3600000).toISOString().slice(0,16);
  $('video').value=r.assets.video;$('cover3').value=r.assets.covers['3x4'];$('cover4').value=r.assets.covers['4x3'];$('cover16').value=r.assets.covers['16x9'];
@@ -312,3 +313,36 @@ $('opsClearDay').addEventListener('click',()=>{opsDay=null;drawOperations()});
 $('opsRefresh').addEventListener('click',()=>{opsDay=null;refreshOperations(demo?'demo':'live')});
 $('opsDemo').addEventListener('click',()=>{opsDay=null;refreshOperations('demo')});
 refreshOperations();
+// Asset candidates are not approved media; selecting one invalidates an existing review.
+let assetSeq=0,assetProject=null;
+function clearAssetCatalog(){
+ assetSeq++;assetProject=null;$('assetResults').replaceChildren();$('assetScan').disabled=demo;
+ status('assetStatus',demo?'演示模式不读取本地素材。':'点击查找后选择当前作品素材。');
+}
+function assignAsset(expectedId,field,name){
+ if(demo||assetProject!==expectedId||$('id').value!==expectedId){clearAssetCatalog();return;}
+ const input=$(field);input.value=name;input.dispatchEvent(new Event('input',{bubbles:true}));
+ status('assetStatus','已选择 '+name+'；请重新预检及审核。');
+}
+$('assetScan').addEventListener('click',async()=>{
+ const id=$('id').value,seq=++assetSeq;assetProject=null;$('assetResults').replaceChildren();$('assetScan').disabled=true;status('assetStatus','正在检查当前作品目录…');
+ try{
+  const result=await api('/api/assets/list',{id});if(seq!==assetSeq||$('id').value!==id)return;
+  assetProject=id;
+  if(result.state!=='ready'){status('assetStatus',result.state==='missing_project'?'作品目录不存在或不可用。请先把素材放入该作品目录。':'无法读取目录。',true);return;}
+  if(!result.files.length){status('assetStatus','尚无符合命名和大小要求的候选素材；没有上传任何文件。');return;}
+  status('assetStatus',result.files.length+' 个素材候选'+(result.truncated?'（仅显示有限结果，可手动输入文件名）':'')+'，待正式预检。');
+  for(const f of result.files){
+   const row=node('div',undefined,'asset-row'),info=node('div');info.append(node('strong',f.name),node('span',(f.size/1024).toFixed(1)+' KB · '+(f.kind==='video'?'视频候选':'封面候选'),'muted'));row.append(info);
+   if(f.kind==='video'){
+    const btn=node('button','选为视频');btn.type='button';btn.addEventListener('click',()=>assignAsset(id,'video',f.name));row.append(btn);
+   }else{
+    const select=node('select');select.setAttribute('aria-label','使用 '+f.name+' 作为封面');replaceOptions(select,[['cover3','小红书 3:4'],['cover4','抖音 4:3'],['cover16','B站 16:9']],'选择封面角色');
+    select.addEventListener('change',()=>{if(select.value)assignAsset(id,select.value,f.name);select.value=''});row.append(select);
+   }
+   $('assetResults').append(row);
+  }
+ }catch(e){if(seq===assetSeq)status('assetStatus',e.message,true)}finally{if(seq===assetSeq)$('assetScan').disabled=demo}
+});
+$('id').addEventListener('input',clearAssetCatalog);
+clearAssetCatalog();
