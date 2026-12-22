@@ -6,6 +6,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {assertManualConfig,PLATFORMS} from '../policy.mjs';
 import {createHash} from 'node:crypto';
 import {reviewHash} from './content.mjs';
+import {verifyMediaManifest} from './media.mjs';
 const hub=fileURLToPath(new URL('../maitian/src/hub.mjs',import.meta.url));
 function validId(id){
  if(typeof id!=='string'||!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(id))throw new Error('Invalid project ID');
@@ -21,7 +22,7 @@ function readReviewed(projectRoot,id){
  if(!fs.existsSync(file)||!fs.existsSync(receiptFile))throw new Error('Incomplete reviewed export');
  if(fs.realpathSync(file)!==file||fs.realpathSync(receiptFile)!==receiptFile)throw new Error('Invalid project file');
  const plan=JSON.parse(fs.readFileSync(file,'utf8')),receipt=JSON.parse(fs.readFileSync(receiptFile,'utf8'));
- if(receipt.version!==1||receipt.planDigest!==createHash('sha256').update(JSON.stringify(plan)).digest('hex')||
+ if(![1,2].includes(receipt.version)||receipt.planDigest!==createHash('sha256').update(JSON.stringify(plan)).digest('hex')||
  receipt.reviewHash!==reviewHash(receipt.brief,receipt.draft,receipt.choices,receipt.assets))throw new Error('Review integrity mismatch; create a new reviewed plan');
  if(plan.version!==1||plan.id!==id||receipt.brief.id!==id||!plan.platforms||Object.keys(plan.platforms).length!==3||!PLATFORMS.every(p=>Object.hasOwn(plan.platforms,p)&&!plan.platforms[p].skip))throw new Error('Expected one reviewed Xuan three-platform plan');
  return {dir,plan,receipt};
@@ -33,9 +34,9 @@ function registered(dbfile,id,{dir,plan}){
   const ep=db.prepare('SELECT id,dir FROM episodes WHERE id=?').get(id);
   if(!ep)return false;
   const snap=db.prepare('SELECT project FROM snapshots WHERE episode_id=?').get(id);
-  const tasks=db.prepare('SELECT platform FROM tasks WHERE episode_id=? ORDER BY platform').all(id).map(t=>t.platform);
-  if(path.resolve(ep.dir)!==dir||!snap||JSON.stringify(JSON.parse(snap.project))!==JSON.stringify(plan)||JSON.stringify(tasks)!==JSON.stringify([...PLATFORMS].sort()))throw new Error('Existing project ID has different or incomplete records; do not overwrite');
-  return true;
+  const tasks=db.prepare('SELECT platform,state,updated_at,published_at FROM tasks WHERE episode_id=? ORDER BY platform').all(id);
+  if(path.resolve(ep.dir)!==dir||!snap||JSON.stringify(JSON.parse(snap.project))!==JSON.stringify(plan)||JSON.stringify(tasks.map(t=>t.platform))!==JSON.stringify([...PLATFORMS].sort()))throw new Error('Existing project ID has different or incomplete records; do not overwrite');
+  return tasks.map(t=>({platform:t.platform,state:['planned','pending','running','filled','awaiting_user','scheduled','published','failed','not_logged_in','stopped','skipped'].includes(t.state)?t.state:'unknown',updatedAt:t.updated_at??null,publishedAt:t.state==='published'?t.published_at??null:null}));
  }finally{db.close()}
 }
 // Read-only reconciliation: file receipt and upstream SQLite are the sources of truth.
@@ -44,15 +45,18 @@ export function distributionStatus(projectRoot,dbfile,id,hash){
  const reviewed=readReviewed(projectRoot,id);
  if(!reviewed)return {id,status:'not_exported'};
  if(reviewed.receipt.reviewHash!==hash)return {id,status:'different_version'};
- return {id,status:registered(dbfile,id,reviewed)?'registered':'exported'};
+ const tasks=registered(dbfile,id,reviewed);
+ const mediaVerified=reviewed.receipt.version===2&&verifyMediaManifest(projectRoot,id,reviewed.receipt.assets,reviewed.receipt.media);
+ return {id,status:tasks?'registered':'exported',mediaVerified,tasks:tasks||[]};
 }
-export function registerPlan(runtime,id,expectedHash){
+export function registerPlan(runtime,id,expectedHash,requireMedia=false){
  validId(id);
  const cfg=path.join(runtime,'config.json'),dbfile=path.join(runtime,'hub.db');
  const config=JSON.parse(fs.readFileSync(cfg,'utf8'));assertManualConfig(config,runtime);
  const reviewed=readReviewed(config.rootPath,id);
  if(!reviewed)throw new Error('Missing reviewed export');
  if(expectedHash!==undefined&&expectedHash!==reviewed.receipt.reviewHash)throw new Error('Reviewed version changed; reload before registration');
+ if((requireMedia||reviewed.receipt.version===2)&&!(reviewed.receipt.version===2&&verifyMediaManifest(config.rootPath,id,reviewed.receipt.assets,reviewed.receipt.media)))throw new Error('Media not verified or changed; create a newly reviewed plan');
  if(registered(dbfile,id,reviewed))return {id,status:'registered',duplicate:true};
  // Only the upstream plan command. No browser, fill, daemon, or submit.
  const r=spawnSync(process.execPath,[hub,'plan',reviewed.dir],{encoding:'utf8',env:{...process.env,MAITIAN_CONFIG:cfg,MAITIAN_DB:dbfile},timeout:15000});

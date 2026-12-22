@@ -81,7 +81,7 @@ export function reviewHash(input,draft,choices,assets){
  const b=normalizeBrief(input),d=validateDraft(b,draft),c=normalizedChoices(choices),a=normalizedAssets(assets);
  return createHash('sha256').update(JSON.stringify({b,d,c,a})).digest('hex');
 }
-export function exportPlan(projectRoot,input,draft,choices,assets,approvedHash){
+export function exportPlan(projectRoot,input,draft,choices,assets,approvedHash,media=null){
  const b=normalizeBrief(input),d=validateDraft(b,draft),c=normalizedChoices(choices),a=normalizedAssets(assets);
  if(typeof approvedHash!=='string'||approvedHash!==reviewHash(b,d,c,a))throw new Error('Review current draft and approve again');
  const base=fs.realpathSync(projectRoot),dir=fs.realpathSync(path.join(base,b.id));
@@ -99,7 +99,7 @@ export function exportPlan(projectRoot,input,draft,choices,assets,approvedHash){
  // No overwrite, no publisher, no network. The upstream plugin must validate media and platform limits later.
  const planFile=path.join(dir,'publish.json'),receiptFile=path.join(dir,'xuan-review.json');
  if(fs.existsSync(planFile)||fs.existsSync(receiptFile))throw new Error('Existing plan or review receipt; no overwrite');
- const receipt={version:1,reviewHash:approvedHash,planDigest:createHash('sha256').update(JSON.stringify(plan)).digest('hex'),reviewedAt:new Date().toISOString(),brief:b,draft:d,choices:c,assets:a};
+ const receipt={version:media?2:1,...(media?{media}:{}),reviewHash:approvedHash,planDigest:createHash('sha256').update(JSON.stringify(plan)).digest('hex'),reviewedAt:new Date().toISOString(),brief:b,draft:d,choices:c,assets:a};
  // If interrupted between writes, registration fails closed rather than guessing.
  fs.writeFileSync(receiptFile,JSON.stringify(receipt,null,2)+'\n',{flag:'wx'});
  fs.writeFileSync(planFile,JSON.stringify(plan,null,2)+'\n',{flag:'wx'});

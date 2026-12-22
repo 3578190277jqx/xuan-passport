@@ -25,11 +25,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {makeConfig} from '../../studio/policy.mjs';
+import {makeMedia} from './media-fixture.mjs';
 test('HTTP template → reviewed export → real upstream calendar registration, no external activity',async()=>{
  const runtime=fs.mkdtempSync(path.join(tmpdir(),'xuan-lab-http-')),config=makeConfig(runtime,'a'.repeat(48)),dir=path.join(config.rootPath,brief.id);
  fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(runtime,'config.json'),JSON.stringify(config));
  const assets={video:'video.mp4',covers:{'3x4':'cover3.png','4x3':'cover4.png','16x9':'cover16.jpg'}};
- for(const f of [assets.video,...Object.values(assets.covers)])fs.writeFileSync(path.join(dir,f),'synthetic no upload');
+ makeMedia(dir,assets);
  const srv=http.createServer(createLabHandler({token,projectRoot:config.rootPath,dbfile:path.join(runtime,'hub.db')}));
  await new Promise(r=>srv.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+srv.address().port;
  const call=(route,body)=>fetch(url+route,{method:'POST',headers:{'Content-Type':'application/json','Origin':url,'x-lab-token':token},body:JSON.stringify(body)});
@@ -38,7 +39,7 @@ test('HTTP template → reviewed export → real upstream calendar registration,
   const data={...d,choices:{douyin:0,xhs:1,bilibili:0},assets};
   const pv=await resJson(await call('/api/preview',data),200);
   assert.equal((await call('/api/export',{...data,hash:pv.hash,confirm:false})).status,400);
-  assert.equal((await call('/api/export',{...data,hash:pv.hash,confirm:true})).status,201);
+  assert.equal((await call('/api/export',{...data,hash:pv.hash,mediaHash:pv.media.hash,confirm:true})).status,201);
   const missing=await resJson(await call('/api/workspace/distribution',{id:'nonexistent',hash:pv.hash}),200);
   assert.equal(missing.status,'not_exported');
   const pending=await resJson(await call('/api/workspace/distribution',{id:brief.id,hash:pv.hash}),200);
@@ -49,7 +50,7 @@ test('HTTP template → reviewed export → real upstream calendar registration,
   const two=await resJson(await call('/api/register',{id:brief.id,confirm:true}),200);
   assert.equal(one.duplicate,false);assert.equal(two.duplicate,true);
   assert.equal((await resJson(await call('/api/workspace/distribution',{id:brief.id,hash:pv.hash}),200)).status,'registered');
-  assert.equal((await call('/api/export',{...data,hash:pv.hash,confirm:true})).status,400);
+  assert.equal((await call('/api/export',{...data,hash:pv.hash,mediaHash:pv.media.hash,confirm:true})).status,400);
   const planFile=path.join(dir,'publish.json'),plan=JSON.parse(fs.readFileSync(planFile,'utf8'));plan.name='tampered';fs.writeFileSync(planFile,JSON.stringify(plan));
   assert.equal((await call('/api/workspace/distribution',{id:brief.id,hash:pv.hash})).status,400);
  }finally{await new Promise(r=>srv.close(r));if(path.dirname(path.resolve(runtime))===path.resolve(tmpdir())&&path.basename(runtime).startsWith('xuan-lab-http-'))fs.rmSync(runtime,{recursive:true,force:true});}

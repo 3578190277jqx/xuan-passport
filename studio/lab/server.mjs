@@ -7,6 +7,7 @@ import {normalizeBrief,templateDraft,generateDraft,validateDraft,reviewHash,expo
 import {demoReview,reviewExperiment} from './insights.mjs';
 import {registerPlan,distributionStatus} from './registration.mjs';
 import {workspaceRequest,WorkspaceError} from './workspace.mjs';
+import {preflightMedia} from './media.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url)),runtime=path.join(dir,'..','runtime');
 const files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
 const eq=(a,b)=>typeof a==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
@@ -47,18 +48,20 @@ export function createLabHandler({token,demoOnly=false,projectRoot=path.join(run
    }
    if(req.url==='/api/preview'){
     const brief=normalizeBrief(body.brief),draft=validateDraft(brief,body.draft);
-    return send(200,{hash:reviewHash(brief,draft,body.choices,body.assets),warnings:draftWarnings(brief,draft)});
+    return send(200,{hash:reviewHash(brief,draft,body.choices,body.assets),warnings:draftWarnings(brief,draft),media:demoOnly?null:preflightMedia(projectRoot,brief.id,body.assets)});
    }
    if(req.url==='/api/export'){
     if(demoOnly)return send(403,{error:'Demo does not export'});
     if(body.confirm!==true)return send(400,{error:'Explicit review required'});
-    const plan=exportPlan(projectRoot,body.brief,body.draft,body.choices,body.assets,body.hash);
+    const media=preflightMedia(projectRoot,normalizeBrief(body.brief).id,body.assets);
+    if(!media.ok||typeof body.mediaHash!=='string'||body.mediaHash!==media.hash)return send(400,{error:'Media changed or invalid; review current files again'});
+    const plan=exportPlan(projectRoot,body.brief,body.draft,body.choices,body.assets,body.hash,{hash:media.hash,manifest:media.manifest});
     return send(201,{projectId:plan.id,platforms:Object.keys(plan.platforms),note:'Saved publish.json locally, not registered or sent'});
    }
    if(req.url==='/api/register'){
     if(demoOnly)return send(403,{error:'Demo does not register'});
     if(body.confirm!==true)return send(400,{error:'Explicit registration required'});
-    return send(200,registerPlan(path.dirname(projectRoot),body.id,body.hash));
+    return send(200,registerPlan(path.dirname(projectRoot),body.id,body.hash,true));
    }
    if(body.mode==='demo')return send(200,demoReview());
    if(demoOnly||body.mode!=='live')return send(403,{error:'Live comparison not enabled'});

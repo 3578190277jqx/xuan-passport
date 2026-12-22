@@ -1,7 +1,7 @@
 const $=id=>document.getElementById(id);
 const token=document.querySelector('meta[name=lab-token]').content,demo=document.querySelector('meta[name=lab-demo]').content==='true';
 const names={douyin:'抖音',xhs:'小红书',bilibili:'B站'};
-let exportedId=null,exportedHash=null,draft=null,brief=null,hash=null,choices={douyin:0,xhs:0,bilibili:0};
+let mediaHash=null,distributionRef=null,exportedId=null,exportedHash=null,draft=null,brief=null,hash=null,choices={douyin:0,xhs:0,bilibili:0};
 const api=async(route,body)=>{
  const r=await fetch(route,{method:'POST',headers:{'Content-Type':'application/json','x-lab-token':token},body:JSON.stringify(body)});
  const j=await r.json();if(!r.ok)throw new Error(j.error||'请求失败');return j;
@@ -9,7 +9,7 @@ const api=async(route,body)=>{
 function status(id,msg,error=false){$(id).textContent=msg;$(id).classList.toggle('error',error)}
 function currentBrief(){return {id:$('id').value,topic:$('topic').value,audience:$('audience').value,goal:$('goal').value,facts:$('facts').value.split('\n').map(s=>s.trim()).filter(Boolean),schedule:$('schedule').value+':00+08:00'}}
 const assets=()=>({video:$('video').value,covers:{'3x4':$('cover3').value,'4x3':$('cover4').value,'16x9':$('cover16').value}});
-function resetApproval(){exportedId=null;exportedHash=null;register.disabled=true;hash=null;$('confirmed').checked=false;$('confirmed').disabled=true;$('export').disabled=true;status('exportstatus','');}
+function resetApproval(){mediaHash=null;distributionRef=null;$('refreshDistribution').disabled=true;$('distributionTasks').textContent='未核对当前版本的分发任务。';$('mediaReport').textContent='锁定文案时检查实际视频、封面和文件摘要。';exportedId=null;exportedHash=null;register.disabled=true;hash=null;$('confirmed').checked=false;$('confirmed').disabled=true;$('export').disabled=true;status('exportstatus','');}
 function node(tag,txt,cls){const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e}
 function drawDraft(){
  const root=$('variants');root.className='variantgrid';root.replaceChildren();
@@ -38,17 +38,17 @@ $('generate').addEventListener('click',async()=>{
 const payload=()=>({brief,draft,choices,assets:assets()});
 $('preview').addEventListener('click',async()=>{
  if(!draft)return;resetApproval();const snapshot=JSON.stringify(payload());$('preview').disabled=true;
- try{const r=await api('/api/preview',JSON.parse(snapshot));if(snapshot!==JSON.stringify(payload()))throw new Error('文案已变更，请重新确认');hash=r.hash;$('confirmed').disabled=demo;$('stage').textContent='03 / 审核与导出';status('exportstatus',(demo?'演示版本 '+hash.slice(0,12)+' 已锁定，正式导出禁用。':'版本 '+hash.slice(0,12)+' 已锁定，勾选人工核对后导出。')+(r.warnings.length?' 风险提示：'+r.warnings.map(w=>names[w.platform]+'：'+w.detail).join(' '):''),r.warnings.length>0)}catch(e){status('exportstatus',e.message,true)}finally{$('preview').disabled=!draft}
+ try{const r=await api('/api/preview',JSON.parse(snapshot));if(snapshot!==JSON.stringify(payload()))throw new Error('文案已变更，请重新确认');hash=r.hash;mediaHash=r.media?.ok?r.media.hash:null;drawMedia(r.media);$('confirmed').disabled=demo||!mediaHash;$('stage').textContent='03 / 审核与导出';status('exportstatus',(demo?'演示版本 '+hash.slice(0,12)+' 已锁定，正式导出禁用。':'版本 '+hash.slice(0,12)+' 已锁定，勾选人工核对后导出。')+(r.warnings.length?' 风险提示：'+r.warnings.map(w=>names[w.platform]+'：'+w.detail).join(' '):''),r.warnings.length>0)}catch(e){status('exportstatus',e.message,true)}finally{$('preview').disabled=!draft}
 });
-$('confirmed').addEventListener('change',()=>{$('export').disabled=demo||!hash||!$('confirmed').checked});
+$('confirmed').addEventListener('change',()=>{$('export').disabled=demo||!hash||!mediaHash||!$('confirmed').checked});
 $('export').addEventListener('click',async()=>{
- if(!hash||!$('confirmed').checked)return;const submittedHash=hash,submittedSnapshot=JSON.stringify(payload());$('export').disabled=true;
- try{const r=await api('/api/export',{...payload(),hash,confirm:true});status('exportstatus','已写入 '+r.projectId+'/publish.json；未上传或发布。');if(submittedSnapshot===JSON.stringify(payload())){exportedId=r.projectId;exportedHash=submittedHash;register.disabled=false;}$('confirmed').checked=false;$('confirmed').disabled=true;hash=null}
+ if(!hash||!mediaHash||!$('confirmed').checked)return;const submittedHash=hash,submittedSnapshot=JSON.stringify(payload());$('export').disabled=true;
+ try{const r=await api('/api/export',{...payload(),hash,mediaHash,confirm:true});status('exportstatus','已写入 '+r.projectId+'/publish.json；未上传或发布。');if(submittedSnapshot===JSON.stringify(payload())){exportedId=r.projectId;exportedHash=submittedHash;register.disabled=false;distributionRef={id:r.projectId,hash:submittedHash};$('refreshDistribution').disabled=false;}$('confirmed').checked=false;$('confirmed').disabled=true;hash=null}
  catch(e){status('exportstatus',e.message,true);$('export').disabled=false}
 });
 $('register').addEventListener('click',async()=>{
- if(!exportedId||demo)return;$('register').disabled=true;
- try{const r=await api('/api/register',{id:exportedId,hash:exportedHash,confirm:true});status('exportstatus',r.duplicate?'计划已存在，没有重复登记。':'麦田日历已登记三平台待发布任务，未上传或发布。')}
+ if(!exportedId||!exportedHash||demo)return;$('register').disabled=true;
+ try{const r=await api('/api/register',{id:exportedId,hash:exportedHash,confirm:true});await refreshDistribution();status('exportstatus',r.duplicate?'计划已存在，没有重复登记。':'麦田日历已登记三平台待发布任务，未上传或发布。')}
  catch(e){status('exportstatus',e.message,true);$('register').disabled=false}
 });
 const n=v=>v===null||v===undefined?'—':Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2});
@@ -113,7 +113,11 @@ async function reconcileDistribution(r){
  try{
   const d=await api('/api/workspace/distribution',{id:r.brief.id,hash:r.hash});
   if(snapshot!==libSnapshot())return;
-  if(d.status==='exported'){
+  drawDistribution(d);distributionRef={id:r.brief.id,hash:r.hash};
+ $('refreshDistribution').disabled=false;
+ if(d.status==='exported'&&!d.mediaVerified){
+  status('exportstatus','旧版导出缺少素材校验，或素材已修改。请使用新作品 ID 重新审核导出。',true);
+ }else if(d.status==='exported'){
    exportedId=r.brief.id;exportedHash=r.hash;register.disabled=false;
    status('exportstatus','此版本此前已审核导出，尚未登记。可继续登记至麦田日历；不会自动发布。');
   }else if(d.status==='registered'){
@@ -160,3 +164,41 @@ document.querySelector('main').addEventListener('change',()=>queueMicrotask(sync
 new MutationObserver(syncLibrary).observe($('generate'),{attributes:true,attributeFilter:['disabled']});
 if(!demo)refreshProjects().then(syncLibrary).catch(e=>libraryStatus(e.message,true));
 else{libraryStatus('演示模式不访问本地草稿库。');$('savedProject').disabled=true;$('savedVersion').disabled=true;syncLibrary()}
+
+const mediaLabels={video:'视频','3x4':'小红书 3:4','4x3':'抖音 4:3','16x9':'B站 16:9'};
+const mediaErrors={missing:'文件不存在',missing_project:'作品文件夹不存在',outside_project:'素材不在作品目录内',size_or_type:'空文件、非文件或超过本地限制',changed:'检查期间文件发生变化',ffprobe_missing:'未找到 ffprobe，请安装 FFmpeg',unreadable_media:'无法识别有效媒体',wrong_ratio:'封面宽高比不符'};
+function drawMedia(m){
+ const root=$('mediaReport');root.replaceChildren();
+ if(!m){root.textContent='演示模式不读取本地媒体；不能真实导出。';return;}
+ root.append(node('strong',m.ok?'素材预检通过':'素材预检未通过'));
+ for(const r of m.rows){
+  const info=r.ok?r.width+'×'+r.height+' · '+r.codec+(r.role==='video'?' · '+r.durationSec.toFixed(1)+'秒 · '+(r.audio?'有音轨':'无音轨'):'')+' · '+(r.size/1024).toFixed(1)+' KB':mediaErrors[r.code]||'无法验证';
+  root.append(node('div',mediaLabels[r.role]+' '+(r.ok?'✓ ':'✕ ')+info,r.ok?'positive':'negative'));
+ }
+ root.append(node('p','预检读取媒体元数据及 SHA-256，未逐帧解码或上传，平台限制仍需人工核对。','note'));
+}
+const taskLabels={planned:'计划中',pending:'等待',running:'处理中',filled:'已填表',awaiting_user:'待人工发布',scheduled:'已定时',published:'本地记录已发布',failed:'异常',not_logged_in:'未登录',stopped:'已停止',skipped:'跳过',unknown:'未知'};
+function drawDistribution(d){
+ const root=$('distributionTasks');root.replaceChildren();
+ if(d.status==='different_version'){root.textContent='登记计划属于其他版本，不能覆盖。';return;}
+ if(d.status==='not_exported'){root.textContent='尚未导出本地计划。';return;}
+ root.append(node('p',d.mediaVerified?'素材摘要与已审核版本相符':'旧版未验证素材或当前素材有变动','note'));
+ if(!d.tasks.length){root.append(node('p','已导出，尚未登记任务。'));return;}
+ for(const t of d.tasks){
+  root.append(node('div',(names[t.platform]||t.platform)+' · '+(taskLabels[t.state]||taskLabels.unknown)+(t.publishedAt?' · '+t.publishedAt:'')+(t.updatedAt?' （记录更新 '+t.updatedAt+'）':'')));
+ }
+ root.append(node('p','以上仅为麦田本地状态记录，不等同于独立的平台发布回执。','note'));
+}
+async function refreshDistribution(){
+ if(!distributionRef||demo)return;
+ const ref=distributionRef;$('refreshDistribution').disabled=true;
+ try{
+  const d=await api('/api/workspace/distribution',ref);
+  if(ref!==distributionRef)return;
+  drawDistribution(d);
+  const ready=d.status==='exported'&&d.mediaVerified;
+  exportedId=ready?ref.id:null;exportedHash=ready?ref.hash:null;register.disabled=!ready;
+ }catch(e){if(ref===distributionRef){$('distributionTasks').textContent='状态核对失败：'+e.message;register.disabled=true;}}
+ finally{if(ref===distributionRef)$('refreshDistribution').disabled=false}
+}
+$('refreshDistribution').addEventListener('click',refreshDistribution);
