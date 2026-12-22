@@ -78,3 +78,16 @@ export function verifyMediaManifest(projectRoot,id,assets,media){
   });
  }catch{return false;}
 }
+
+ // Cheap dashboard check: path and size only. Equal byte counts never mean the SHA matches.
+export function quickMedia(projectRoot,id,assets,media=null){
+ let dir,a;try{a=normalizedAssets(assets);dir=basePath(projectRoot,id)}catch{return {state:'missing',roles:['project']};}
+ const bad=[],changed=[];
+ for(const [role,name] of entries(a)){
+  try{const {st}=safeFile(dir,role,name);if(media){const m=media.manifest?.find(x=>x.role===role);if(!m||m.name!==name||m.size!==st.size)changed.push(role);}}
+  catch{bad.push(role)}
+ }
+ if(bad.length)return {state:'missing',roles:bad};
+ if(changed.length)return {state:'changed',roles:changed};
+ return {state:media?'needs_digest_check':'needs_preflight',roles:[]};
+}

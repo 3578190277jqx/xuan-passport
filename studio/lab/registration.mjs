@@ -11,7 +11,7 @@ const hub=fileURLToPath(new URL('../maitian/src/hub.mjs',import.meta.url));
 function validId(id){
  if(typeof id!=='string'||!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(id))throw new Error('Invalid project ID');
 }
-function readReviewed(projectRoot,id){
+export function readReviewed(projectRoot,id){
  validId(id);
  const candidate=path.join(projectRoot,id);
  if(!fs.existsSync(candidate))return null;
@@ -27,7 +27,7 @@ function readReviewed(projectRoot,id){
  if(plan.version!==1||plan.id!==id||receipt.brief.id!==id||!plan.platforms||Object.keys(plan.platforms).length!==3||!PLATFORMS.every(p=>Object.hasOwn(plan.platforms,p)&&!plan.platforms[p].skip))throw new Error('Expected one reviewed Xuan three-platform plan');
  return {dir,plan,receipt};
 }
-function registered(dbfile,id,{dir,plan}){
+export function registered(dbfile,id,{dir,plan}){
  if(!fs.existsSync(dbfile))return false;
  const db=new DatabaseSync(dbfile,{readOnly:true});try{
   if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='episodes'").get())return false;

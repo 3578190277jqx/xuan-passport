@@ -70,7 +70,7 @@ test('linked next work only records evaluation after actual same-age publication
   t.run('old','douyin','published','2026-01-01T00:00:00Z');t.run('recent','douyin','published','2026-01-05T00:00:00Z');
   s.run('2026-01-02T00:00','old','douyin',1200,35,10,15,0);s.run('2026-01-06T00:00','recent','douyin',1300,60,10,20,14);
  }finally{db.close();}
- const server=http.createServer(createLabHandler({token,projectRoot:cfg.rootPath,dbfile,experimentFile}));await new Promise(r=>server.listen(0,'127.0.0.1',r));const root='http://127.0.0.1:'+server.address().port;
+ const server=http.createServer(createLabHandler({token,projectRoot:cfg.rootPath,dbfile,experimentFile,clock:()=>Date.parse('2026-01-10T01:00:00Z')}));await new Promise(r=>server.listen(0,'127.0.0.1',r));const root='http://127.0.0.1:'+server.address().port;
  const call=async(route,body,code=200)=>{const res=await fetch(root+route,{method:'POST',headers:{Origin:root,'Content-Type':'application/json','x-lab-token':token},body:JSON.stringify(body)});assert.equal(res.status,code);return res.json()};
  try{
   const p=(await call('/api/compare',{mode:'live',before:'old',after:'recent',days:1})).platforms[0];
@@ -84,12 +84,15 @@ test('linked next work only records evaluation after actual same-age publication
   await call('/api/export',{...data,hash:v.hash,mediaHash:v.media.hash,confirm:true},201);
   await call('/api/register',{id:linked.id,hash:v.hash,confirm:true});
   let r=await call('/api/experiments/evaluate',{id:card.id,candidateId:linked.id});assert.equal(r.status,'waiting');
+  let board=await call('/api/operations/board',{days:7});assert.equal(board.rows.find(r=>r.id===linked.id).review.state,'waiting_publication');assert.equal(board.rows.find(r=>r.id==='seed').stage,'registered');assert.equal(board.rows.find(r=>r.id==='seed').revision,null);
   const live=new DatabaseSync(dbfile);
   try{
    live.prepare("UPDATE tasks SET state='published',published_at=? WHERE episode_id=? AND platform=?").run('2026-01-09T00:00:00Z',linked.id,'douyin');
    live.prepare("INSERT INTO samples(ts,episode_id,platform,views,likes,comments,favorites,shares) VALUES (?,?,?,?,?,?,?,?)").run('2026-01-10T00:00',linked.id,'douyin',1400,90,10,20,20);
   }finally{live.close()}
+  board=await call('/api/operations/board',{days:7});assert.equal(board.rows.find(r=>r.id===linked.id).review.state,'due');assert.equal(board.rows.find(r=>r.id===linked.id).review.dueAt,'2026-01-10T00:00:00.000Z');
   r=await call('/api/experiments/evaluate',{id:card.id,candidateId:linked.id},201);
+  board=await call('/api/operations/board',{days:7});assert.equal(board.rows.find(r=>r.id===linked.id).review.state,'saved');
   assert.equal(r.result.deltaRatePoints,2);assert.equal(r.result.style,'direct');assert.equal(r.result.status,'observed');
   const again=await call('/api/experiments/evaluate',{id:card.id,candidateId:linked.id});assert.equal(again.result.id,r.result.id);
   const list=await call('/api/experiments/list',{});assert.equal(list.cards[0].results.length,1);

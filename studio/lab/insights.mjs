@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {PLATFORMS} from '../policy.mjs';
 const H=3600000;
-const pubTime=v=>{
+export const publicationTime=v=>{
  if(typeof v!=='string')return NaN;
  // Upstream normalized timezone-less publication datetime is Beijing time.
  const local=/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(v);
@@ -11,7 +11,7 @@ const pubTime=v=>{
 };
 const sampleTime=v=>typeof v==='string'?Date.parse(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)?v+':00Z':v):NaN;
 function observation(db,id,platform,days){
- const t=db.prepare("SELECT published_at FROM tasks WHERE episode_id=? AND platform=? AND state='published'").get(id,platform),pub=pubTime(t?.published_at);
+ const t=db.prepare("SELECT published_at FROM tasks WHERE episode_id=? AND platform=? AND state='published'").get(id,platform),pub=publicationTime(t?.published_at);
  if(!Number.isFinite(pub))return null;
  const cutoff=pub+days*24*H,tolerance=(days===1?6:12)*H;
  const rows=db.prepare('SELECT ts,views,likes,comments,favorites,shares FROM samples WHERE episode_id=? AND platform=? ORDER BY ts DESC').all(id,platform);

@@ -43,12 +43,12 @@ $('preview').addEventListener('click',async()=>{
 $('confirmed').addEventListener('change',()=>{$('export').disabled=demo||!hash||!mediaHash||!$('confirmed').checked});
 $('export').addEventListener('click',async()=>{
  if(!hash||!mediaHash||!$('confirmed').checked)return;const submittedHash=hash,submittedSnapshot=JSON.stringify(payload());$('export').disabled=true;
- try{const r=await api('/api/export',{...payload(),hash,mediaHash,confirm:true});status('exportstatus','已写入 '+r.projectId+'/publish.json；未上传或发布。');if(submittedSnapshot===JSON.stringify(payload())){exportedId=r.projectId;exportedHash=submittedHash;register.disabled=false;distributionRef={id:r.projectId,hash:submittedHash};$('refreshDistribution').disabled=false;}$('confirmed').checked=false;$('confirmed').disabled=true;hash=null}
+ try{const r=await api('/api/export',{...payload(),hash,mediaHash,confirm:true});status('exportstatus','已写入 '+r.projectId+'/publish.json；未上传或发布。');refreshOperations();if(submittedSnapshot===JSON.stringify(payload())){exportedId=r.projectId;exportedHash=submittedHash;register.disabled=false;distributionRef={id:r.projectId,hash:submittedHash};$('refreshDistribution').disabled=false;}$('confirmed').checked=false;$('confirmed').disabled=true;hash=null}
  catch(e){status('exportstatus',e.message,true);$('export').disabled=false}
 });
 $('register').addEventListener('click',async()=>{
  if(!exportedId||!exportedHash||demo)return;$('register').disabled=true;
- try{const r=await api('/api/register',{id:exportedId,hash:exportedHash,confirm:true});await refreshDistribution();status('exportstatus',r.duplicate?'计划已存在，没有重复登记。':'麦田日历已登记三平台待发布任务，未上传或发布。')}
+ try{const r=await api('/api/register',{id:exportedId,hash:exportedHash,confirm:true});await refreshDistribution();refreshOperations();status('exportstatus',r.duplicate?'计划已存在，没有重复登记。':'麦田日历已登记三平台待发布任务，未上传或发布。')}
  catch(e){status('exportstatus',e.message,true);$('register').disabled=false}
 });
 const n=v=>v===null||v===undefined?'—':Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2});
@@ -156,7 +156,7 @@ $('saveDraft').addEventListener('click',async()=>{
   $('savedVersion').value=String(r.revision);
   // If another writer committed after our save, do not let this tab overwrite it.
   if(headRevision!==r.revision)headRevision=r.revision;
-  libraryStatus((r.created?'已保存新版本 v':'内容未变化，仍为 v')+r.revision+'。未发布。');
+  libraryStatus((r.created?'已保存新版本 v':'内容未变化，仍为 v')+r.revision+'。未发布。');refreshOperations();
  }catch(e){libraryStatus(e.message,true)}finally{libraryBusy=false;syncLibrary()}
 });
 document.querySelector('main').addEventListener('input',()=>queueMicrotask(syncLibrary));
@@ -247,8 +247,68 @@ $('evaluateExperiment').addEventListener('click',async()=>{
   const r=await api('/api/experiments/evaluate',{id,candidateId});
   if(r.status==='waiting')status('experimentStatus','等待实际发布及符合时间窗口的采样，不生成结果。');
   else if(r.status==='baseline_changed')status('experimentStatus','基准数据已变化，请从新复盘保存新实验卡。',true);
-  else{await refreshExperiments(id);status('experimentStatus',r.created?'已保存真实观察结果，未自动宣告胜者。':'此观察结果已保存，没有重复建档。');}
+  else{await refreshExperiments(id);refreshOperations();status('experimentStatus',r.created?'已保存真实观察结果，未自动宣告胜者。':'此观察结果已保存，没有重复建档。');}
  }catch(e){status('experimentStatus',e.message,true)}finally{syncExperiment()}
 });
 if(!demo)refreshExperiments().catch(e=>status('experimentStatus',e.message,true));
 else{$('experimentSelect').disabled=true;$('hookStyle').disabled=true;$('experimentCandidate').disabled=true;status('experimentStatus','演示模式不访问真实实验库。');syncExperiment()}
+
+let operations=null,opsDay=null,opsMode=demo?'demo':'live',opsSeq=0;
+const opsStage={draft:'草稿待审核',exported:'已审核导出 · 待登记',registered:'已登记',invalid:'记录异常'};
+const opsMedia={missing:'素材缺失或路径异常',changed:'素材大小有变化',needs_preflight:'需完整素材预检',needs_digest_check:'路径与大小初检一致，摘要待核',unchecked:'素材未核对'};
+const opsFlags={integrity:'记录完整性异常',version_conflict:'最新草稿与已导出版本不同',media:'素材待处理',legacy_media:'旧版素材待校验',platform:'平台待操作/异常',overdue:'计划时间已过',review:'复盘待处理',draft:'待人工审核',register:'待登记'};
+const opsReview={unavailable:'实验卡不可用',waiting_publication:'等待实际发布',unknown_publication_time:'缺实际发布时间',due:'复盘时间已到',waiting_window:'等待复盘窗口',saved:'观察结果已保存'};
+function drawOperations(){
+ if(!operations)return;
+ const b=operations;
+ $('opsSource').textContent=b.source==='demo'?'模拟数据':'本地数据 · 北京时间';
+ const sum=$('opsSummary');sum.replaceChildren();
+ for(const [key,label] of [['total','作品'],['drafts','草稿'],['exported','待登记'],['attention','需处理作品'],['platformAttention','平台待办'],['reviewDue','待复盘']]){
+  const el=node('div',undefined,'ops-metric');el.append(node('strong',String(b.summary[key])),node('span',label));sum.append(el);
+ }
+ const calendar=$('opsCalendar');calendar.replaceChildren();
+ for(const day of b.calendar){
+  const btn=node('button',undefined,'ops-day');btn.type='button';btn.classList.toggle('selected',day.day===opsDay);btn.setAttribute('aria-pressed',String(day.day===opsDay));btn.append(node('span',day.day.slice(5)),node('strong',String(day.count)),node('span',day.day===b.today?'今天':'作品'));
+  btn.addEventListener('click',()=>{opsDay=opsDay===day.day?null:day.day;drawOperations()});calendar.append(btn);
+ }
+ $('opsClearDay').disabled=!opsDay;
+ const f=$('opsFilter').value;
+ const rows=b.rows.filter(r=>(!opsDay||r.day===opsDay)&&(f==='all'||(f==='attention'&&r.flags.some(v=>!['draft','register'].includes(v)))||(f==='overdue'&&r.overdue)||(f==='review'&&r.review?.state==='due')||(f==='draft'&&r.stage==='draft')||(f==='register'&&r.stage==='exported')));
+ $('opsFilterNote').textContent=(opsDay?'日期 '+opsDay+' · ':'')+'共 '+rows.length+' 条 · 计划与实际发布有区别。';
+ const root=$('opsRows');root.replaceChildren();
+ if(!rows.length){root.append(node('p',b.source==='demo'?'此筛选下无模拟待办。':'此筛选下暂无记录。可保存草稿或登记已审核计划。','empty'));return;}
+ for(const r of rows){
+  const el=node('article',undefined,'ops-row');const top=node('div',undefined,'row');
+  const title=node('div');title.append(node('h3',r.topic),node('p',r.id+(r.revision?' · v'+r.revision:' · 未保存草稿版本'),'note'));top.append(title,node('span',opsStage[r.stage]||r.stage,'chip'));el.append(top);
+  const when=r.schedule?new Date(r.schedule).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}):'计划时间未知';
+  el.append(node('p','计划 '+when+' · '+(opsMedia[r.media.state]||'待核'),'muted'));
+  if(r.versionConflict)el.append(node('p','已登记计划不会被新草稿覆盖；如需新分发，请用新作品 ID。','negative'));
+  const tags=node('div',undefined,'ops-tags');
+  for(const tag of r.flags)tags.append(node('span',opsFlags[tag]||tag,['draft','register'].includes(tag)?'chip':'ops-alert'));
+  if(tags.childElementCount)el.append(tags);
+  if(r.tasks.length){const task=node('div',undefined,'ops-tags');for(const t of r.tasks)task.append(node('span',(names[t.platform]||t.platform)+' · '+(taskLabels[t.state]||'未知'),'chip'));el.append(task)}
+  if(r.review)el.append(node('p','实验复盘：'+(opsReview[r.review.state]||'待核')+(r.review.dueAt?' · '+new Date(r.review.dueAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}):''),'note'));
+  if(b.source==='live'&&!demo){
+   const actions=node('div',undefined,'ops-tags');
+   if(r.revision){const open=node('button','打开最新草稿');open.addEventListener('click',async()=>{await refreshProjects();$('savedProject').value=r.id;await loadRevision(r.id);$('library-title').scrollIntoView({behavior:'smooth'})});actions.append(open);}
+   if(r.experimentId){const review=node('button','跳到实验复盘');review.addEventListener('click',async()=>{await refreshExperiments(r.experimentId);$('experimentCandidate').value=r.id;syncExperiment();$('experimentLibrary').scrollIntoView({behavior:'smooth'})});actions.append(review)}
+   el.append(actions);
+  }
+  root.append(el);
+ }
+}
+async function refreshOperations(mode=opsMode){
+ const seq=++opsSeq;opsMode=demo?'demo':mode;$('opsRefresh').disabled=true;
+ try{
+  const b=await api('/api/operations/board',{days:Number($('opsDays').value),mode:opsMode});
+  if(seq!==opsSeq)return;operations=b;
+  if(opsDay&&!b.calendar.some(d=>d.day===opsDay))opsDay=null;
+  drawOperations();status('opsStatus',(b.source==='demo'?'模拟示例。':'只读快照，不发送任何内容。')+(b.unavailableSources?.length?' 部分数据源无法读取：'+b.unavailableSources.join(' / '):''),Boolean(b.unavailableSources?.length));
+ }catch(e){if(seq===opsSeq)status('opsStatus','状态获取失败：'+e.message,true)}finally{if(seq===opsSeq)$('opsRefresh').disabled=false}
+}
+$('opsDays').addEventListener('change',()=>{opsDay=null;refreshOperations()});
+$('opsFilter').addEventListener('change',drawOperations);
+$('opsClearDay').addEventListener('click',()=>{opsDay=null;drawOperations()});
+$('opsRefresh').addEventListener('click',()=>{opsDay=null;refreshOperations(demo?'demo':'live')});
+$('opsDemo').addEventListener('click',()=>{opsDay=null;refreshOperations('demo')});
+refreshOperations();

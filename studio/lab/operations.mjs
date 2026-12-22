@@ -1,0 +1,98 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {readReviewed,registered} from './registration.mjs';
+import {quickMedia} from './media.mjs';
+import {publicationTime} from './insights.mjs';
+import {WorkspaceError} from './workspace.mjs';
+const dayMs=86400000,offset=8*3600000;
+const dayKey=x=>new Date(x+offset).toISOString().slice(0,10);
+const idOk=id=>typeof id==='string'&&/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)&&!/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(id);
+const attentionStates=new Set(['filled','awaiting_user','failed','not_logged_in','stopped','unknown']);
+const terminal=new Set(['published','skipped']);
+function readDb(file,fn){
+ if(!fs.existsSync(file))return null;
+ const db=new DatabaseSync(file,{readOnly:true});
+ try{db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000;');return fn(db)}finally{db.close()}
+}
+const tableExists=(db,t)=>Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t));
+function heads(file){
+ return readDb(file,db=>tableExists(db,'revisions')?db.prepare('SELECT r.id,r.revision,r.hash,r.payload,r.topic FROM revisions r JOIN (SELECT id,MAX(revision) AS revision FROM revisions GROUP BY id) x ON r.id=x.id AND r.revision=x.revision').all():[])??[];
+}
+function experimentMap(file){
+ const cards=new Map(),results=new Map();
+ readDb(file,db=>{
+  if(tableExists(db,'experiment_cards'))for(const row of db.prepare('SELECT id,card FROM experiment_cards').all())cards.set(row.id,JSON.parse(row.card));
+  if(tableExists(db,'experiment_results'))for(const row of db.prepare('SELECT card_id,result FROM experiment_results').all()){
+   const r=JSON.parse(row.result),key=row.card_id+'|'+r.candidateId+'|'+r.reviewHash;results.set(key,r);
+  }
+ });
+ return {cards,results};
+}
+function projectIds(root,drafts){
+ const ids=new Set(drafts.map(d=>d.id).filter(idOk));
+ if(fs.existsSync(root))for(const e of fs.readdirSync(root,{withFileTypes:true})){
+  if(e.isDirectory()&&!e.isSymbolicLink()&&idOk(e.name)&&fs.existsSync(path.join(root,e.name,'xuan-review.json')))ids.add(e.name);
+ }
+ return [...ids];
+}
+function reviewDue(brief,tasks,reviewHash,experiments,now){
+ const ref=brief?.experiment;if(!ref)return null;
+ const card=experiments.cards.get(ref.id);if(!card)return {state:'unavailable'};
+ const saved=experiments.results.get(ref.id+'|'+brief.id+'|'+reviewHash);
+ if(saved)return {state:'saved',days:card.days,platform:card.platform,deltaRatePoints:saved.deltaRatePoints};
+ const t=tasks.find(t=>t.platform===card.platform);
+ if(!t||t.state!=='published')return {state:'waiting_publication',days:card.days,platform:card.platform};
+ const pub=publicationTime(t.publishedAt);
+ if(!Number.isFinite(pub))return {state:'unknown_publication_time',days:card.days,platform:card.platform};
+ const due=pub+card.days*dayMs;
+ return {state:now>=due?'due':'waiting_window',days:card.days,platform:card.platform,dueAt:new Date(due).toISOString()};
+}
+function rowFor(id,head,files,experiments,now){
+ let latest=null,reviewed=null,tasks=[],stage='draft',media={state:'unchecked'},versionConflict=false,issue=null;
+ try{if(head)latest=JSON.parse(head.payload);reviewed=readReviewed(files.projectRoot,id);
+  if(reviewed){stage='exported';versionConflict=Boolean(head&&head.hash!==reviewed.receipt.reviewHash);
+   const found=registered(files.dbfile,id,reviewed);if(found){stage='registered';tasks=found;}
+   media=quickMedia(files.projectRoot,id,reviewed.receipt.assets,reviewed.receipt.version===2?reviewed.receipt.media:null);
+  }else if(latest)media=quickMedia(files.projectRoot,id,latest.assets);
+ }catch{stage='invalid';issue='review_or_task_integrity';}
+ const b=reviewed?.receipt.brief??latest?.brief;
+ const schedule=b?.schedule??null,ms=Date.parse(schedule??''),day=Number.isFinite(ms)?dayKey(ms):null;
+ const overdue=Number.isFinite(ms)&&now>ms&&!(stage==='registered'&&tasks.length>0&&tasks.every(t=>terminal.has(t.state)));
+ const review=reviewDue(b,tasks,reviewed?.receipt.reviewHash,experiments,now);
+ return {id,topic:b?.topic??head?.topic??id,revision:head?.revision??null,schedule,day,draftSchedule:versionConflict?latest?.brief.schedule??null:null,stage,media,tasks,overdue,versionConflict,issue,review,experimentLinked:Boolean(b?.experiment),experimentId:b?.experiment?.id??null};
+}
+function assemble(rows,now,days,source,unavailableSources=[]){
+ const today=dayKey(now),last=dayKey(now+(days-1)*dayMs);
+ for(const r of rows){
+  const flags=[];
+  if(r.issue||r.stage==='invalid')flags.push('integrity');
+  if(r.versionConflict)flags.push('version_conflict');
+  if(r.media.state==='missing'||r.media.state==='changed')flags.push('media');
+  if(r.stage==='exported'&&r.media.state==='needs_preflight')flags.push('legacy_media');
+  if(r.tasks.some(t=>attentionStates.has(t.state)))flags.push('platform');
+  if(r.overdue)flags.push('overdue');
+  if(r.review?.state==='due'||r.review?.state==='unknown_publication_time'||r.review?.state==='unavailable')flags.push('review');
+  if(r.stage==='draft')flags.push('draft');
+  if(r.stage==='exported')flags.push('register');
+  r.flags=flags;
+ }
+ const range=Array.from({length:days},(_,i)=>{const day=dayKey(now+i*dayMs),list=rows.filter(r=>r.day===day);return {day,ids:list.map(r=>r.id),count:list.length};});
+ rows.sort((a,b)=>(b.flags.filter(f=>!['draft','register'].includes(f)).length-a.flags.filter(f=>!['draft','register'].includes(f)).length)||(a.schedule??'9999').localeCompare(b.schedule??'9999')||a.id.localeCompare(b.id));
+ return {source,today,rangeEnd:last,days,checkedAt:new Date(now).toISOString(),unavailableSources,rows,calendar:range,summary:{total:rows.length,drafts:rows.filter(r=>r.stage==='draft').length,exported:rows.filter(r=>r.stage==='exported').length,registered:rows.filter(r=>r.stage==='registered').length,attention:rows.filter(r=>r.flags.some(f=>!['draft','register'].includes(f))).length,platformAttention:rows.reduce((n,r)=>n+r.tasks.filter(t=>attentionStates.has(t.state)).length,0),overdue:rows.filter(r=>r.overdue).length,reviewDue:rows.filter(r=>r.review?.state==='due').length}};
+}
+function demoRows(now){
+ const row=(id,topic,delta,stage,media,tasks,review=null)=>({id:'demo-'+id,topic,revision:1,schedule:new Date(now+delta*dayMs).toISOString(),day:dayKey(now+delta*dayMs),draftSchedule:null,stage,media:{state:media},tasks,overdue:delta<0&&tasks.some(t=>!terminal.has(t.state)),versionConflict:false,issue:null,review,experimentLinked:!!review});
+ return [row('draft','模拟：新选题',1,'draft','missing',[]),row('waiting','模拟：已审核待登记',0,'exported','needs_digest_check',[]),row('release','模拟：三平台分发',-1,'registered','needs_digest_check',[{platform:'douyin',state:'awaiting_user'},{platform:'xhs',state:'failed'},{platform:'bilibili',state:'published'}]),row('review','模拟：实验复盘',-3,'registered','needs_digest_check',[{platform:'douyin',state:'published'},{platform:'xhs',state:'published'},{platform:'bilibili',state:'published'}],{state:'due',days:1,platform:'douyin',dueAt:new Date(now-dayMs).toISOString()})];
+}
+export function operationsBoard(files,input,now=Date.now(),demoOnly=false){
+ const days=input?.days??7;
+ if(![7,14,30].includes(days)||!Number.isFinite(now))throw new WorkspaceError(400,'Choose a 7, 14 or 30 day window');
+ if(demoOnly||input?.mode==='demo')return assemble(demoRows(now),now,days,'demo');
+ let drafts=[],ids=[],experiments={cards:new Map(),results:new Map()};const unavailable=[];
+ try{drafts=heads(files.workspaceFile)}catch{unavailable.push('drafts')}
+ try{ids=projectIds(files.projectRoot,drafts)}catch{ids=drafts.map(d=>d.id).filter(idOk);unavailable.push('projects')}
+ try{experiments=experimentMap(files.experimentFile)}catch{unavailable.push('experiments')}
+ const map=new Map(drafts.map(d=>[d.id,d]));
+ return assemble(ids.map(id=>rowFor(id,map.get(id),files,experiments,now)),now,days,'live',unavailable);
+}

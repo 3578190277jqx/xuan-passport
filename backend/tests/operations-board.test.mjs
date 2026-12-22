@@ -1,0 +1,59 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import {tmpdir} from 'node:os';
+import {DatabaseSync} from 'node:sqlite';
+import {createLabHandler} from '../../studio/lab/server.mjs';
+import {makeConfig} from '../../studio/policy.mjs';
+import {templateDraft} from '../../studio/lab/content.mjs';
+import {makeMedia} from './media-fixture.mjs';
+const token='ops-test';
+const brief={id:'scheduled-post',topic:'Synthetic tutorial',audience:'Students',goal:'Explain',facts:['Verified synthetic fact'],schedule:'2027-01-02T00:30:00+08:00'};
+const choices={douyin:0,xhs:0,bilibili:0},assets={video:'video.mp4',covers:{'3x4':'three.png','4x3':'four.png','16x9':'wide.jpg'}};
+test('board aggregates latest drafts and reviewed exports without creating databases; detects missing media, overdue work, platform issues and changed version',async()=>{
+ const dir=fs.mkdtempSync(path.join(tmpdir(),'xuan-ops-')),config=makeConfig(dir,'a'.repeat(48)),dbfile=path.join(dir,'hub.db'),workspaceFile=path.join(dir,'drafts.db'),experimentFile=path.join(dir,'experiments.db');
+ const server=http.createServer(createLabHandler({token,projectRoot:config.rootPath,dbfile,workspaceFile,experimentFile,clock:()=>Date.parse('2027-01-01T16:00:00Z')}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const root='http://127.0.0.1:'+server.address().port;
+ const call=async(route,body,code=200)=>{const res=await fetch(root+route,{method:'POST',headers:{Origin:root,'Content-Type':'application/json','x-lab-token':token},body:JSON.stringify(body)});assert.equal(res.status,code);return res.json()};
+ const board=()=>call('/api/operations/board',{days:7});
+ try{
+  let b=await board();assert.equal(b.today,'2027-01-02');assert.equal(b.rows.length,0);
+  for(const f of [dbfile,workspaceFile,experimentFile])assert.equal(fs.existsSync(f),false);
+  const old={...brief,id:'overdue-post',schedule:'2027-01-01T20:00:00+08:00'};
+  await call('/api/workspace/save',{brief:old,draft:templateDraft(old),choices,assets,expectedRevision:0},201);
+  const draft=templateDraft(brief),data={brief,draft,choices,assets};
+  await call('/api/workspace/save',{...data,expectedRevision:0},201);
+  b=await board();assert.equal(b.rows.length,2);assert.equal(b.rows.find(r=>r.id===old.id).overdue,true);
+  assert.equal(b.rows.find(r=>r.id===old.id).media.state,'missing');assert.equal(b.rows.find(r=>r.id===brief.id).day,'2027-01-02');
+  const project=path.join(config.rootPath,brief.id);fs.mkdirSync(project,{recursive:true});makeMedia(project,assets);fs.writeFileSync(path.join(dir,'config.json'),JSON.stringify(config));
+  const p=await call('/api/preview',data);
+  await call('/api/export',{...data,hash:p.hash,mediaHash:p.media.hash,confirm:true},201);
+  b=await board();assert.equal(b.rows.find(r=>r.id===brief.id).stage,'exported');
+  await call('/api/register',{id:brief.id,hash:p.hash,confirm:true});
+  const db=new DatabaseSync(dbfile);try{
+   db.prepare("UPDATE tasks SET state='failed' WHERE episode_id=? AND platform='douyin'").run(brief.id);
+   db.prepare("UPDATE tasks SET state='awaiting_user' WHERE episode_id=? AND platform='xhs'").run(brief.id);
+  }finally{db.close()}
+  draft.platforms.douyin.title='Edited after review';
+  await call('/api/workspace/save',{...data,expectedRevision:1},201);
+  b=await board();const r=b.rows.find(r=>r.id===brief.id);
+  assert.equal(r.stage,'registered');assert.equal(r.versionConflict,true);assert.equal(r.revision,2);
+  assert.ok(r.tasks.some(t=>t.state==='failed'));assert.ok(r.tasks.some(t=>t.state==='awaiting_user'));
+  assert.equal(r.media.state,'needs_digest_check');
+  const f=path.join(project,assets.video),original=fs.readFileSync(f),sameSize=Buffer.from(original);sameSize[0]^=1;fs.writeFileSync(f,sameSize);
+  b=await board();assert.equal(b.rows.find(r=>r.id===brief.id).media.state,'needs_digest_check');
+  fs.writeFileSync(f,original);
+  fs.appendFileSync(path.join(project,assets.video),Buffer.from('change'));
+  b=await board();assert.equal(b.rows.find(r=>r.id===brief.id).media.state,'changed');
+  assert.equal(b.summary.total,2);assert.equal(b.summary.platformAttention,2);
+  assert.ok(!JSON.stringify(b).includes(dir));
+ }finally{await new Promise(r=>server.close(r));fs.rmSync(dir,{recursive:true,force:true});}
+});
+test('demo board is synthetic and never exposes or creates local records',async()=>{
+ const server=http.createServer(createLabHandler({token,demoOnly:true,clock:()=>Date.parse('2027-01-01T16:00:00Z')}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const root='http://127.0.0.1:'+server.address().port;
+ try{const res=await fetch(root+'/api/operations/board',{method:'POST',headers:{Origin:root,'Content-Type':'application/json','x-lab-token':token},body:JSON.stringify({days:7})});assert.equal(res.status,200);const b=await res.json();assert.equal(b.source,'demo');assert.ok(b.rows.length>=3);assert.ok(b.rows.every(r=>r.id.startsWith('demo-')));}
+ finally{await new Promise(r=>server.close(r));}
+});

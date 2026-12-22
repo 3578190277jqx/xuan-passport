@@ -4,6 +4,14 @@
 <body><header><div class="brand"><span class="mark" aria-hidden="true"></span><strong>XUAN / STUDIO</strong><span class="sub">内容实验室</span></div><div class="scope"><i></i><span id="scope">本机工作区</span><a href="http://127.0.0.1:8790/" target="_blank" rel="noopener noreferrer">麦田分发工作台 ↗</a></div></header>
 <main><div class="title"><div><h1>从素材到分发计划</h1><p>一个真实素材库 · 三个平台 · 两种开头 · 人工确认后进入麦田</p></div><span class="chip" id="stage">01 / 素材准备</span></div>
 <div class="steps"><span class="active">01 素材</span><span>02 平台文案</span><span>03 审核与导出</span><span>04 同龄复盘</span></div>
+<section class="panel ops-board" aria-labelledby="ops-title">
+ <div class="row"><div><h2 id="ops-title">运营中枢 / OPERATIONS</h2><p class="muted">以北京时间汇总最新草稿、已审核计划和麦田任务。只读，不自动发布。</p></div><span class="chip" id="opsSource">等待核对</span></div>
+ <div id="opsSummary" class="ops-summary"></div>
+ <div class="ops-controls"><label>日历范围<select id="opsDays"><option value="7">未来 7 天</option><option value="14">未来 14 天</option><option value="30">未来 30 天</option></select></label><label>待办筛选<select id="opsFilter"><option value="all">所有作品</option><option value="attention">需要处理</option><option value="overdue">计划已过期</option><option value="review">待复盘</option><option value="draft">草稿待审核</option><option value="register">待登记</option></select></label><button id="opsRefresh">刷新本地状态</button><button id="opsDemo">查看模拟示例</button></div>
+ <div id="opsCalendar" class="ops-calendar" aria-label="北京时间计划日历"></div>
+ <div class="row"><p class="note" id="opsFilterNote"></p><button id="opsClearDay" disabled>清除日期筛选</button></div>
+ <div id="opsRows" class="ops-rows"></div><p id="opsStatus" class="status" role="status"></p>
+</section>
 <section class="panel draft-library" aria-labelledby="library-title">
  <div class="row"><div><h2 id="library-title">草稿库 / REVISION HISTORY</h2><p class="muted">草稿与历史版本保存在本机数据库。保存不等于审核、登记或发布。</p></div><span class="chip" id="savedRevision">未保存</span></div>
  <div class="library-controls">
