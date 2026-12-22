@@ -16,3 +16,5 @@ node_modules/
 *.pem
 .env
 __pycache__/
+
+studio/runtime/

@@ -9,6 +9,8 @@ import { saveAccountVideos } from './account-traffic.mjs';
 import { close } from './readonly-driver.mjs';
 import { closeConnection } from './chrome-shim.mjs';
 import { createBadgeStore,readDouyinBadge,readXhsBadge } from './message-badge.mjs';
+import {readStudioSummary} from './studio-summary.mjs';
+export {readStudioSummary};
 export const messageBadges=createBadgeStore();
 const names={douyin:'抖音',xhs:'小红书'}, ids=Object.keys(names);
 const day=(date=Date.now())=>new Date(+date+8*3600e3).toISOString().slice(0,10);
@@ -31,7 +33,7 @@ function stats(){
  const stale=now-Date.parse(dataAt)>staleAge||platforms.some(p=>p.day!==day(now));
  const v=db.prepare("SELECT platform,title,views,likes,comments,favorites,shares,published_at FROM account_videos WHERE active=1 AND platform IN ('douyin','xhs') AND published_at IS NOT NULL AND views IS NOT NULL ORDER BY published_at DESC LIMIT 1").get();
  const latest=v?{title:names[v.platform]+' '+v.title,views:v.views,inter:[v.likes,v.comments,v.favorites,v.shares].reduce((a,n)=>a+(n??0),0),hours:Math.max(0,Math.floor((now-Date.parse(v.published_at))/3600000))}:null;
- return {name:'XUAN OS',fans:{total:sum('total'),today:sum('today'),week:sum('week'),todayKnown:!stale&&platforms.every(p=>p.todayKnown),weekKnown:!stale&&platforms.every(p=>p.weekKnown)},platforms,history30,stale,latest,messages:{douyin:messageBadges.read('douyin',now),xhs:messageBadges.read('xhs',now)},site:null,now:dataAt};
+ return {name:'XUAN OS',fans:{total:sum('total'),today:sum('today'),week:sum('week'),todayKnown:!stale&&platforms.every(p=>p.todayKnown),weekKnown:!stale&&platforms.every(p=>p.weekKnown)},platforms,history30,stale,latest,messages:{douyin:messageBadges.read('douyin',now),xhs:messageBadges.read('xhs',now)},studio:readStudioSummary(process.env.XUAN_STUDIO_DB,process.env.XUAN_STUDIO_MODE),site:null,now:dataAt};
 }
 function auth(req){
  const a=Buffer.from(String(req.headers['x-widget-token']||'')), b=Buffer.from(config.web.widgetToken||'');

@@ -1,0 +1,3 @@
+[submodule "studio/maitian"]
+	path = studio/maitian
+	url = https://github.com/CzzzzzzJ/mdldm-maitian.git

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <limits.h>
 #include "retry_policy.h"
+#include "studio_policy.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -91,8 +92,9 @@ typedef struct {
     int revenue;
     char updated[8];
     char msg_badge[2][5], msg_time[2][8];
+    int studio_source, studio_counts[XUAN_STUDIO_COUNT];
 } data_t;
-#define DATA_MAGIC 0x4d543035
+#define DATA_MAGIC 0x4d543036
 static RTC_DATA_ATTR data_t D; // 深睡后保留，唤醒先显示上次的数
 
 static const struct {
@@ -132,7 +134,7 @@ static void load_demo(void)
             {.id = "xhs", .name = "小红书", .total = 3620, .today = 47, .week = 250, .today_known = true, .week_known = true}
         },
         .nplat = 2, .has_latest = true, .title = "AI 工牌开箱",
-        .views = 8260, .inter = 486, .hours = 2, .has_site = false};
+        .views = 8260, .inter = 486, .hours = 2, .has_site = false, .studio_source=1, .studio_counts={9,1,8,54,0,0}};
     for (int i = 0; i < 30; i++) D.history30[i] = 8300 + i * 90;
     D.history30[22] = D.total - D.week;
     D.history30[28] = D.total - D.today;
@@ -201,15 +203,16 @@ static const char *signedc(int v, char *buf)
 }
 
 // ---------- 界面 ----------
-enum { PG_OVERVIEW, PG_PLATS, PG_LATEST, PG_MESSAGES, PG_SITE, PG_REVENUE, PG_COUNT };
+enum { PG_OVERVIEW, PG_PLATS, PG_LATEST, PG_MESSAGES, PG_STUDIO, PG_SITE, PG_REVENUE, PG_COUNT };
 static lv_obj_t *pages[PG_COUNT], *dots[PG_COUNT], *lbl_status, *lbl_batt, *batt_fill, *wifi_dot, *splash, *splash_msg;
 static int cur_page;
-static int visible_pages = 4; // site/revenue only when an actual site is configured
+static int visible_pages = 5; // site/revenue only when an actual site is configured
 // 各页控件
 static lv_obj_t *ov_total, *ov_today, *ov_week, *ov_bar, *ov_legend[4];
 static lv_obj_t *pl_card;
 static lv_obj_t *la_when, *la_title, *la_views, *la_inter;
 static lv_obj_t *msg_value[2], *msg_status[2];
+static lv_obj_t *studio_status, *studio_value[XUAN_STUDIO_COUNT];
 static lv_obj_t *st_name, *st_users, *st_reg, *st_vip;
 static lv_obj_t *rv_lock, *rv_open, *rv_amount, *rv_dots[8], *rv_hint;
 static bool rv_unlocked, rv_input;
@@ -317,6 +320,32 @@ static void render_messages(bool connected)
         else lv_label_set_text_fmt(msg_status[i],"%s 更新",D.msg_time[i]);
     }
 }
+static void build_studio(lv_obj_t *pg)
+{
+    static const char *labels[]={"Planned","Awaiting user","Scheduled","Published","Alerts","Unknown"};
+    lv_obj_t *c=card(pg,0,248);
+    text(c,&lv_font_montserrat_20,C_T1,16,12,"CREATOR STUDIO");
+    studio_status=text(c,&lv_font_montserrat_14,C_T3,16,41,"NOT CONNECTED");
+    for(int i=0;i<XUAN_STUDIO_COUNT;i++){
+        int y=65+i*29;
+        box(c,16,y,188,1,C_LINE,0);
+        text(c,&lv_font_montserrat_14,C_T2,16,y+6,labels[i]);
+        studio_value[i]=text(c,&f_num22,C_T1,0,0,"--");
+        lv_obj_align(studio_value[i],LV_ALIGN_TOP_RIGHT,-16,y+3);
+    }
+}
+static void render_studio(bool connected)
+{
+    bool known=D.studio_source!=0;
+    const char *status=!known?"NOT CONNECTED":D.studio_source==1?(connected||D.demo?"DEMO / TASKS":"DEMO / CACHED"):(connected?"LIVE / TASKS":"LIVE / CACHED");
+    lv_label_set_text(studio_status,status);
+    lv_obj_set_style_text_color(studio_status,lv_color_hex(known&&(connected||D.demo)?C_ACCENT:C_T3),0);
+    for(int i=0;i<XUAN_STUDIO_COUNT;i++){
+        if(known)lv_label_set_text_fmt(studio_value[i],"%d",D.studio_counts[i]);else lv_label_set_text(studio_value[i],"--");
+        lv_obj_set_style_text_color(studio_value[i],lv_color_hex(!known||(!connected&&!D.demo)?C_T3:i==4&&D.studio_counts[i]>0?C_CRIT:i==1&&D.studio_counts[i]>0?C_WARM:C_T1),0);
+        lv_obj_align(studio_value[i],LV_ALIGN_TOP_RIGHT,-16,68+i*29);
+    }
+}
 static void build_site(lv_obj_t *pg)
 {
     lv_obj_t *c = card(pg, 0, 248);
@@ -421,7 +450,7 @@ static void build_ui(void)
     box(s, 223, 18, 3, 6, 0xb4b4bb, 1);
     lbl_batt = NULL;
     // 内容区
-    void (*build[PG_COUNT])(lv_obj_t *) = {build_overview, build_plats, build_latest, build_messages, build_site, build_revenue};
+    void (*build[PG_COUNT])(lv_obj_t *) = {build_overview, build_plats, build_latest, build_messages, build_studio, build_site, build_revenue};
     for (int i = 0; i < PG_COUNT; i++) {
         pages[i] = box(s, 10, 44, 220, 250, C_BG, 0);
         lv_obj_set_style_bg_opa(pages[i], LV_OPA_TRANSP, 0);
@@ -507,7 +536,7 @@ static void render(void)
 {
     char a[24], b[24];
     if (D.magic != DATA_MAGIC) return;
-    int count = (!D.demo && D.has_site) ? PG_COUNT : 4;
+    int count = (!D.demo && D.has_site) ? PG_COUNT : 5;
     if (count != visible_pages) {
         visible_pages = count;
         show_page(cur_page < visible_pages ? cur_page : 0);
@@ -592,6 +621,7 @@ static void render(void)
         lv_label_set_text(la_title, "还没有已发布的内容");
     }
     render_messages(!D.demo);
+    render_studio(!D.demo);
     // 知识站
     if (D.has_site) {
         lv_label_set_text(st_name, D.site_name);
@@ -863,6 +893,21 @@ static const char *fetch(void)
             snprintf(n->msg_time[i],sizeof n->msg_time[i],"%02d:%c%c",(atoi(ts+11)+8)%24,ts[14],ts[15]);
         else n->msg_badge[i][0]=0;
     }
+    cJSON *studio=cJSON_GetObjectItem(j,"studio");
+    if(cJSON_IsObject(studio)){
+        const char *keys[]={"planned","awaiting","scheduled","published","errors","unknown"};
+        cJSON *src=cJSON_GetObjectItem(studio,"source"),*total=cJSON_GetObjectItem(studio,"total");
+        double counts[XUAN_STUDIO_COUNT];
+        bool valid=cJSON_IsString(src)&&cJSON_IsNumber(total);
+        for(int i=0;i<XUAN_STUDIO_COUNT;i++){
+            cJSON *v=cJSON_GetObjectItem(studio,keys[i]);
+            if(!cJSON_IsNumber(v)){valid=false;counts[i]=-1;}else counts[i]=v->valuedouble;
+        }
+        if(valid&&xuan_studio_valid(counts,total->valuedouble)){
+            n->studio_source=!strcmp(src->valuestring,"demo")?1:!strcmp(src->valuestring,"live")?2:0;
+            if(n->studio_source)for(int i=0;i<XUAN_STUDIO_COUNT;i++)n->studio_counts[i]=(int)counts[i];
+        }
+    }
     cJSON *s = cJSON_GetObjectItem(j, "site");
     if (cJSON_IsObject(s)) {
         n->has_site = true;
@@ -915,7 +960,7 @@ static void net_task(void *arg)
                     // Keep cached numeric values but clearly mark the failure.
                     set_status(why);
                     lvgl_port_lock(0);
-                    render_messages(false);
+                    render_messages(false); render_studio(false);
                     lvgl_port_unlock();
                 } else {
                     failures = 0;
@@ -1129,7 +1174,7 @@ void app_main(void)
         render();
     } else if (D.magic == DATA_MAGIC && !D.demo) {
         render();
-        render_messages(false);
+        render_messages(false); render_studio(false);
     } else {
         memset(&D, 0, sizeof(D)); // no mock/cached fake counts in live mode
         build_splash("正在连接…");
