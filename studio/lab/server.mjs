@@ -1,0 +1,71 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import {randomBytes,timingSafeEqual} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {normalizeBrief,templateDraft,generateDraft,validateDraft,reviewHash,exportPlan,draftWarnings} from './content.mjs';
+import {demoReview,reviewExperiment} from './insights.mjs';
+import {registerPlan} from './registration.mjs';
+const dir=path.dirname(fileURLToPath(import.meta.url)),runtime=path.join(dir,'..','runtime');
+const files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
+const eq=(a,b)=>typeof a==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
+export function createLabHandler({token,demoOnly=false,projectRoot=path.join(runtime,'projects'),dbfile=path.join(runtime,'hub.db')}){
+ if(!token)throw new Error('Token required');
+ let modelBusy=false;
+ return async function handler(req,res){
+  res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+  res.setHeader('Referrer-Policy','no-referrer');
+  const send=(status,data)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data));};
+  try{
+   const host=req.headers.host;
+   if(!/^127\.0\.0\.1:\d{1,5}$/.test(host??''))return send(403,{error:'Local host required'});
+   if(req.method==='GET'&&Object.hasOwn(files,req.url)){
+    const [name,type]=files[req.url];let data=fs.readFileSync(path.join(dir,name),'utf8');
+    if(req.url==='/')data=data.replace('__LAB_TOKEN__',token).replace('__DEMO_MODE__',String(demoOnly));
+    res.writeHead(200,{'Content-Type':type});return res.end(data);
+   }
+   if(req.method!=='POST'||!['/api/draft','/api/preview','/api/export','/api/register','/api/compare'].includes(req.url))return send(404,{error:'Not found'});
+   if(req.headers.origin!=='http://'+host||!eq(req.headers['x-lab-token'],token)||!(req.headers['content-type']||'').startsWith('application/json'))return send(403,{error:'Local session required'});
+   let bytes=0,chunks=[];
+   for await(const chunk of req){bytes+=chunk.length;if(bytes>131072){return send(413,{error:'Request too large'});}chunks.push(chunk);}
+   const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+   if(req.url==='/api/draft'){
+    const brief=normalizeBrief(body.brief);
+    if(body.mode==='template'){const draft=templateDraft(brief);return send(200,{brief,draft,warnings:draftWarnings(brief,draft)});}
+    if(body.mode!=='ollama')return send(400,{error:'Unknown draft mode'});
+    if(demoOnly)return send(403,{error:'Demo only'});
+    if(modelBusy)return send(409,{error:'Model busy'});
+    modelBusy=true;try{const draft=await generateDraft(brief,body.model);return send(200,{brief,draft,warnings:draftWarnings(brief,draft)});}finally{modelBusy=false;}
+   }
+   if(req.url==='/api/preview'){
+    const brief=normalizeBrief(body.brief),draft=validateDraft(brief,body.draft);
+    return send(200,{hash:reviewHash(brief,draft,body.choices,body.assets),warnings:draftWarnings(brief,draft)});
+   }
+   if(req.url==='/api/export'){
+    if(demoOnly)return send(403,{error:'Demo does not export'});
+    if(body.confirm!==true)return send(400,{error:'Explicit review required'});
+    const plan=exportPlan(projectRoot,body.brief,body.draft,body.choices,body.assets,body.hash);
+    return send(201,{projectId:plan.id,platforms:Object.keys(plan.platforms),note:'Saved publish.json locally, not registered or sent'});
+   }
+   if(req.url==='/api/register'){
+    if(demoOnly)return send(403,{error:'Demo does not register'});
+    if(body.confirm!==true)return send(400,{error:'Explicit registration required'});
+    return send(200,registerPlan(path.dirname(projectRoot),body.id));
+   }
+   if(body.mode==='demo')return send(200,demoReview());
+   if(demoOnly||body.mode!=='live')return send(403,{error:'Live comparison not enabled'});
+   const report=reviewExperiment(dbfile,body.before,body.after,Number(body.days),'live');
+   return report?send(200,report):send(404,{error:'No verified workbench data'});
+  }catch(e){
+   // Don't echo filesystem paths, secrets or arbitrary model output.
+   const msg=e instanceof Error&&!(e.code||e.name==='SyntaxError')?e.message:'Invalid input, unavailable file or existing plan';
+   if(!res.headersSent)send(400,{error:msg.slice(0,200)});else res.end();
+  }
+ };
+}
+if(process.argv.includes('--serve')){
+ const demoOnly=process.argv.includes('--demo-only'),token=randomBytes(24).toString('hex');
+ const server=http.createServer(createLabHandler({token,demoOnly}));
+ server.listen(8791,'127.0.0.1',()=>console.log('XUAN Content Lab',demoOnly?'DEMO ONLY':'LOCAL ONLY','http://127.0.0.1:8791'));
+}

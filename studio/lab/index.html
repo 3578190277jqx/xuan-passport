@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="lab-token" content="__LAB_TOKEN__"><meta name="lab-demo" content="__DEMO_MODE__"><title>XUAN / 内容实验室</title><link rel="stylesheet" href="/style.css"></head>
+<body><header><div class="brand"><span class="mark" aria-hidden="true"></span><strong>XUAN / STUDIO</strong><span class="sub">内容实验室</span></div><div class="scope"><i></i><span id="scope">本机工作区</span><a href="http://127.0.0.1:8790/" target="_blank" rel="noopener noreferrer">麦田分发工作台 ↗</a></div></header>
+<main><div class="title"><div><h1>从素材到分发计划</h1><p>一个真实素材库 · 三个平台 · 两种开头 · 人工确认后进入麦田</p></div><span class="chip" id="stage">01 / 素材准备</span></div>
+<div class="steps"><span class="active">01 素材</span><span>02 平台文案</span><span>03 审核与导出</span><span>04 同龄复盘</span></div>
+<div class="workspace">
+<section class="panel source"><h2>01 / 素材简报</h2><p class="muted">每行一条已核实事实。初始内容为示例，不是你的账号数据。</p><button class="primary" id="generate">生成三平台草案</button><p id="genstatus" role="status" class="status"></p>
+<label>作品编号<input id="id" value="local-rag-demo" maxlength="64"></label>
+<label>主题<input id="topic" value="本地知识库入门"></label>
+<label>目标受众<input id="audience" value="AI 应用开发入门学生"></label>
+<label>创作目的<input id="goal" value="解释检索和问答的基础流程"></label>
+<label>素材事实<textarea id="facts" rows="3">使用 Ollama 与本地文档
+检索文本片段，再将片段交给模型
+结果需要人工核验</textarea></label>
+<label>计划发布时间（北京时间）<input id="schedule" type="datetime-local" value="2027-01-05T18:00"></label>
+<div class="divider"></div><label>草案引擎<select id="mode"><option value="template">本地模板（无模型）</option><option value="ollama">本地 Ollama</option></select></label>
+<label id="modelwrap" hidden>已安装模型名称<input id="model" placeholder="例如 qwen2.5:7b"></label>
+</section>
+<section class="panel output"><div class="row"><div><h2>02 / 平台与开头实验</h2><p class="muted" id="provider">等待生成草案</p></div><span class="chip">人工审核</span></div>
+<div id="variants" class="empty">先生成草案。每个平台有两种开头、文案和可核实的素材引用。</div>
+<div class="divider"></div><h2>03 / 审核版本并导出</h2><p class="muted">将真实素材放进 studio/runtime/projects/&lt;作品编号&gt;，填写相对文件名；导出只创建 publish.json，不发布。</p>
+<div class="assetgrid"><label>视频<input id="video" value="video.mp4"></label><label>小红书封面 3:4<input id="cover3" value="cover-3x4.png"></label><label>抖音封面 4:3<input id="cover4" value="cover-4x3.png"></label><label>B站封面 16:9<input id="cover16" value="cover-16x9.jpg"></label></div>
+<div class="actions"><button id="preview" disabled>锁定当前文案版本</button><label class="check"><input type="checkbox" id="confirmed" disabled> 我已核对事实、选中开头和文案</label><button id="export" disabled>导出到本地项目</button><button id="register" disabled>登记至麦田日历</button></div>
+<p id="exportstatus" class="status" role="status"></p></section>
+</div>
+<section class="panel analysis"><div class="row"><div><h2>04 / 同龄内容复盘</h2><p class="muted">按同一平台、实际发布时间与相近采样时点比较，不把缺失当成 0，也不把相关性当因果。</p></div><button id="demoReview">载入模拟对照</button></div>
+<div class="reviewform"><label>上期作品编号<input id="before" placeholder="真实麦田 ID"></label><label>本期作品编号<input id="after" placeholder="真实麦田 ID"></label><label>发布后天数<select id="days"><option value="1">第 1 天</option><option value="3">第 3 天</option><option value="7">第 7 天</option></select></label><button id="liveReview">读取真实工作库</button></div>
+<div id="review" class="empty">点击模拟对照了解证据规则；真实数据需要有实际发布时间和完整采样。</div></section>
+<footer>工作区仅监听本机。未调用任何社交平台，不自动发布。模板草案不是模型生成的内容。</footer></main><script src="/app.js"></script></body></html>

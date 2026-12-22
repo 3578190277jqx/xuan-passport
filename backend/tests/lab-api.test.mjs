@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import {createLabHandler} from '../../studio/lab/server.mjs';
+const token='test-token-not-a-secret';
+const server=http.createServer(createLabHandler({token,demoOnly:true}));
+await new Promise(r=>server.listen(0,'127.0.0.1',r));
+const root='http://127.0.0.1:'+server.address().port;
+test.after(()=>new Promise(r=>server.close(r)));
+const brief={id:'sample-content',topic:'测试主题',audience:'初学者',goal:'分享经验',facts:['仅模拟素材'],schedule:'2027-01-01T18:00:00+08:00'};
+const post=(route,body,headers={})=>fetch(root+route,{method:'POST',headers:{'Content-Type':'application/json','Origin':root,'x-lab-token':token,...headers},body:JSON.stringify(body)});
+test('loopback workspace serves UI and no-store; cross-origin and no-token requests rejected',async()=>{
+ const r=await fetch(root);assert.equal(r.status,200);assert.match(await r.text(),/XUAN/);assert.equal(r.headers.get('cache-control'),'no-store');
+ assert.equal((await post('/api/draft',{brief,mode:'template'},{Origin:'http://evil.example'})).status,403);
+ assert.equal((await post('/api/draft',{brief,mode:'template'},{'x-lab-token':''})).status,403);
+});
+test('demo mode produces template draft, blocks export and local model, displays synthetic comparison',async()=>{
+ const r=await post('/api/draft',{brief,mode:'template'});assert.equal(r.status,200);assert.equal((await r.json()).draft.provider,'template');
+ assert.equal((await post('/api/draft',{brief,mode:'ollama',model:'qwen:7b'})).status,403);
+ assert.equal((await post('/api/export',{confirm:true})).status,403);
+ const c=await post('/api/compare',{mode:'demo'});assert.equal(c.status,200);const j=await c.json();assert.equal(j.source,'demo');assert.equal(j.platforms[0].status,'comparable');
+});
+import fs from 'node:fs';
+import path from 'node:path';
+import {tmpdir} from 'node:os';
+import {makeConfig} from '../../studio/policy.mjs';
+test('HTTP template → reviewed export → real upstream calendar registration, no external activity',async()=>{
+ const runtime=fs.mkdtempSync(path.join(tmpdir(),'xuan-lab-http-')),config=makeConfig(runtime,'a'.repeat(48)),dir=path.join(config.rootPath,brief.id);
+ fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(runtime,'config.json'),JSON.stringify(config));
+ const assets={video:'video.mp4',covers:{'3x4':'cover3.png','4x3':'cover4.png','16x9':'cover16.jpg'}};
+ for(const f of [assets.video,...Object.values(assets.covers)])fs.writeFileSync(path.join(dir,f),'synthetic no upload');
+ const srv=http.createServer(createLabHandler({token,projectRoot:config.rootPath,dbfile:path.join(runtime,'hub.db')}));
+ await new Promise(r=>srv.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+srv.address().port;
+ const call=(route,body)=>fetch(url+route,{method:'POST',headers:{'Content-Type':'application/json','Origin':url,'x-lab-token':token},body:JSON.stringify(body)});
+ try{
+  const d=await (await call('/api/draft',{brief,mode:'template'})).json();
+  const data={...d,choices:{douyin:0,xhs:1,bilibili:0},assets};
+  const pv=await resJson(await call('/api/preview',data),200);
+  assert.equal((await call('/api/export',{...data,hash:pv.hash,confirm:false})).status,400);
+  assert.equal((await call('/api/export',{...data,hash:pv.hash,confirm:true})).status,201);
+  const one=await resJson(await call('/api/register',{id:brief.id,confirm:true}),200);
+  const two=await resJson(await call('/api/register',{id:brief.id,confirm:true}),200);
+  assert.equal(one.duplicate,false);assert.equal(two.duplicate,true);
+  assert.equal((await call('/api/export',{...data,hash:pv.hash,confirm:true})).status,400);
+ }finally{await new Promise(r=>srv.close(r));if(path.dirname(path.resolve(runtime))===path.resolve(tmpdir())&&path.basename(runtime).startsWith('xuan-lab-http-'))fs.rmSync(runtime,{recursive:true,force:true});}
+});
+async function resJson(r,expected){assert.equal(r.status,expected);return r.json()}
