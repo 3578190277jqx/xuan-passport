@@ -1,0 +1,61 @@
+# XUAN Passport · 自媒体桌面工牌
+
+基于 [麦田卡](https://github.com/CzzzzzzJ/mdldm-maitian/tree/main/devices/maitian-card)（MIT）的二次开发，面向 FoloToy AI Passport ESP32-C3 8MB / 240×320 ST7789。借助 AI 编程工具实现自定义界面、本地只读数据服务与真机验证。
+
+## 功能
+
+- 四屏：粉丝总览、7/30 日趋势、最新作品、消息中心。
+- 抖音、小红书本人账号的网页导航消息角标（例如 99+）。这是网页消息角标，不是精确私信数量；不打开会话、不读取正文、不自动回复。
+- 角标约每 10 分钟刷新；粉丝和作品约 6 小时采集。缺失和过期显示未知；图表只绘制实际观察点；失败保留缓存并标记未更新。
+- 仅提供需 token 认证的 GET /api/widget，无公开隧道。仅在可信局域网内使用。
+
+## 后端（Windows，Node.js ≥22.13，Chrome）
+
+```powershell
+cd backend
+node setup.mjs
+node login.mjs
+```
+
+在专用 Chrome 窗口手动登录自己的创作者后台与网页版，平台登录及验证由本人完成。然后填写本机局域网地址：
+
+```powershell
+$env:XUAN_WIDGET_HOST="YOUR_LAN_IP"
+$env:XUAN_SYNC="1"
+$env:TZ="Asia/Shanghai"
+node src/xuan-monitor.mjs --serve
+```
+
+默认绑定 127.0.0.1，未显式开启 XUAN_SYNC 不采集。配置、登录资料与数据库仅保存在本机。不使用平台未授权账号，不绕过风控；网页结构变化可能导致取数失效。
+
+## 固件
+
+实测 ESP-IDF 5.5.3。连接正确的 ESP32-C3 8MB 设备，先确认串口、型号、分区，并在本地独立备份原始 Flash（备份可能包含密钥，绝不要公开）。
+
+```bash
+cd firmware
+idf.py set-target esp32c3
+idf.py build
+```
+
+首次安装需根据构建的 flasher_args.json 和板型判断 bootloader、partition、app；已使用本项目同款固件的设备升级可只刷新 0x10000 应用分区。参考 ESP-IDF 官方刷写文档，勿全擦。利用 tools/card.py 通过串口录入 Wi-Fi、后端 host 与本地 widgetToken；确保命令记录不被共享。上/下键切页，串口 page 3 可到消息中心。未配置真实数据源时标记 DEMO。
+
+## 验证
+
+```powershell
+cd backend
+npm test
+```
+
+后端回归覆盖认证、拒绝写请求、部分数据、缺失日期、陈旧数据、角标解析与状态区分。实体 ESP32-C3 已验证应用分区刷写、联网、原有页面与两平台角标显示；未声称精确私信数量、正文或实时推送。
+
+## 结构
+
+- firmware/ ESP-IDF + LVGL 固件
+- tools/ 串口工具、字库生成
+- backend/ 独立的只读监控最小运行版本，使用 Node 内置模块与专用 Chrome
+- tests/ 固件退避、趋势单元测试
+
+## 许可
+
+原项目 [CzzzzzzJ/mdldm-maitian](https://github.com/CzzzzzzJ/mdldm-maitian) 固定版本 b948d17bbed26d1b7174b95ec18b3ae9fe395d14，保留原版权与 MIT 许可。字库基于 Noto Sans SC (SIL OFL 1.1)，详见 THIRD_PARTY_NOTICES.md。平台图标用于标示来源。非官方 FoloToy、抖音、小红书项目。

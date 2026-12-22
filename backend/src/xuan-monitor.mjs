@@ -1,0 +1,70 @@
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { config } from './config.mjs';
+import { db } from './db.mjs';
+import { collectFollowers } from './ro-followers.mjs';
+import { collectDouyinVideos } from './ro-account-douyin.mjs';
+import { collectXhsVideos } from './ro-account-xhs.mjs';
+import { saveAccountVideos } from './account-traffic.mjs';
+import { close } from './readonly-driver.mjs';
+import { closeConnection } from './chrome-shim.mjs';
+import { createBadgeStore,readDouyinBadge,readXhsBadge } from './message-badge.mjs';
+export const messageBadges=createBadgeStore();
+const names={douyin:'抖音',xhs:'小红书'}, ids=Object.keys(names);
+const day=(date=Date.now())=>new Date(+date+8*3600e3).toISOString().slice(0,10);
+const minus=(d,n)=>day(Date.parse(d+'T00:00:00+08:00')-n*86400000);
+const maxAge=36*3600e3, staleAge=12*3600e3;
+function stats(){
+ const now=Date.now(),platforms=[],history=new Map();
+ for(const id of ids){
+  const rows=db.prepare('SELECT day,total,collected_at FROM followers WHERE platform=? AND total IS NOT NULL ORDER BY day').all(id);
+  const last=rows.at(-1);
+  if(!last||!Number.isFinite(Date.parse(last.collected_at))||now-Date.parse(last.collected_at)>maxAge||Date.parse(last.collected_at)>now+60000||!Number.isSafeInteger(last.total)||last.total<0)return null;
+  history.set(id,new Map(rows.filter(x=>Number.isSafeInteger(x.total)&&x.total>=0).map(x=>[x.day,x.total])));
+  const prev=rows.findLast(x=>x.day===minus(last.day,1));
+  const week=rows.findLast(x=>x.day===minus(last.day,7));
+  platforms.push({id,name:names[id],total:last.total,today:prev?last.total-prev.total:0,week:week?last.total-week.total:0,todayKnown:!!prev,weekKnown:!!week,day:last.day,collectedAt:last.collected_at});
+ }
+ const sum=k=>platforms.reduce((a,x)=>a+x[k],0);
+ const history30=Array.from({length:30},(_,i)=>{const d=minus(day(now),29-i);const totals=ids.map(id=>history.get(id).get(d));return totals.every(Number.isSafeInteger)?totals.reduce((a,n)=>a+n,0):null;});
+ const dataAt=platforms.map(p=>p.collectedAt).sort()[0];
+ const stale=now-Date.parse(dataAt)>staleAge||platforms.some(p=>p.day!==day(now));
+ const v=db.prepare("SELECT platform,title,views,likes,comments,favorites,shares,published_at FROM account_videos WHERE active=1 AND platform IN ('douyin','xhs') AND published_at IS NOT NULL AND views IS NOT NULL ORDER BY published_at DESC LIMIT 1").get();
+ const latest=v?{title:names[v.platform]+' '+v.title,views:v.views,inter:[v.likes,v.comments,v.favorites,v.shares].reduce((a,n)=>a+(n??0),0),hours:Math.max(0,Math.floor((now-Date.parse(v.published_at))/3600000))}:null;
+ return {name:'XUAN OS',fans:{total:sum('total'),today:sum('today'),week:sum('week'),todayKnown:!stale&&platforms.every(p=>p.todayKnown),weekKnown:!stale&&platforms.every(p=>p.weekKnown)},platforms,history30,stale,latest,messages:{douyin:messageBadges.read('douyin',now),xhs:messageBadges.read('xhs',now)},site:null,now:dataAt};
+}
+function auth(req){
+ const a=Buffer.from(String(req.headers['x-widget-token']||'')), b=Buffer.from(config.web.widgetToken||'');
+ return a.length===b.length&&b.length>0&&crypto.timingSafeEqual(a,b);
+}
+export function handler(req,res){
+ res.setHeader('Content-Type','application/json; charset=utf-8');res.setHeader('Cache-Control','no-store');
+ function send(code,obj){res.statusCode=code;res.end(JSON.stringify(obj));}
+ if(req.method!=='GET'||req.url!=='/api/widget')return send(404,{error:'Not found'});
+ if(!auth(req))return send(401,{error:'Unauthorized'});
+ const s=stats();if(!s)return send(503,{error:'Waiting for fresh data from both platforms'});
+ return send(200,s);
+}
+async function sync(){
+ let r=await collectFollowers(ids);console.log('followers',JSON.stringify(Object.fromEntries(ids.map(id=>[id, typeof r[id]==='object'?'ok':'unavailable']))));
+ for(const [id,fn] of [['douyin',collectDouyinVideos],['xhs',collectXhsVideos]]){
+  if(typeof r[id]!=='object')continue;
+  try{const rows=await fn();saveAccountVideos(db,id,rows);console.log(id,'works',rows.length);}
+  catch(e){console.log(id,'works unavailable');}
+ }
+ close();
+}
+if(process.argv.includes('--sync')){await sync();process.exit();}
+else if(process.argv.includes('--serve')){
+ const host=process.env.XUAN_WIDGET_HOST||'127.0.0.1';
+ http.createServer(handler).listen(8787,host,()=>console.log('Widget-only server ready',host,8787));
+ // No collection until owner confirms login. Set XUAN_SYNC=1 after confirmation.
+ if(process.env.XUAN_SYNC==='1'){
+  let running=false,nextFollowers=Math.max(Date.now(),(Date.parse(stats()?.now)||0)+6*3600e3);
+  const tick=async()=>{if(running)return;running=true;try{
+   const badge=await readDouyinBadge();messageBadges.set('douyin',badge);console.log('douyin message badge',badge===null?'unavailable':'available',new Date().toISOString());
+   const xhsBadge=await readXhsBadge();messageBadges.set('xhs',xhsBadge);console.log('xhs message badge',xhsBadge===null?'unavailable':'available',new Date().toISOString());
+   if(Date.now()>=nextFollowers){nextFollowers=Date.now()+6*3600e3;try{await sync()}catch{console.log('sync unavailable')}}
+  }finally{closeConnection();running=false}};void tick();setInterval(tick,10*60000);
+ }
+}

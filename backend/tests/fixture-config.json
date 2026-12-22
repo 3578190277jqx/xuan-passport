@@ -1,0 +1,7 @@
+{
+  "chromePort": 19333,
+  "chromeProfile": "never-launched-fixture",
+  "web": {
+    "widgetToken": "fixture-only-not-a-real-token-0000"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "chromePort": 19333,
+  "chromeProfile": "chrome-profile",
+  "web": {
+    "widgetToken": "REPLACE_WITH_A_RANDOM_LOCAL_TOKEN"
+  }
+}
