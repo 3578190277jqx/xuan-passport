@@ -48,7 +48,12 @@ function probe(file,role,name){
  if(role==='video'&&(!Number.isFinite(durationSec)||durationSec<=0))throw error('unreadable_media');
  if(role!=='video'){
   if(v.codec_name!==(format==='png_pipe'?'png':'mjpeg'))throw error('unreadable_media');
-  if(Math.abs(v.width/v.height/ratios[role]-1)>0.01)throw error('wrong_ratio');
+  if(Math.abs(v.width/v.height/ratios[role]-1)>0.01){
+   const [rw,rh]=role.split('x').map(Number),scale=Math.floor(Math.min(v.width/rw,v.height/rh));
+   const e=error('wrong_ratio');
+   e.details={width:v.width,height:v.height,expectedRatio:rw+':'+rh,crop:scale>0?{width:rw*scale,height:rh*scale}:null};
+   throw e;
+  }
  }
  return {width:v.width,height:v.height,codec:v.codec_name,durationSec,audio:role==='video'?audio:null};
 }
@@ -62,7 +67,7 @@ export function preflightMedia(projectRoot,id,assets){
    const sha256=bytesDigest(file,st);
    manifest.push({role,name,size:st.size,sha256});
    rows.push({role,name,ok:true,size:st.size,...meta});
-  }catch(e){rows.push({role,name,ok:false,code:['missing','outside_project','size_or_type','changed','ffprobe_missing','unreadable_media','wrong_ratio'].includes(e.code)?e.code:'unreadable_media'});}
+  }catch(e){rows.push({role,name,ok:false,code:['missing','outside_project','size_or_type','changed','ffprobe_missing','unreadable_media','wrong_ratio'].includes(e.code)?e.code:'unreadable_media',...(e.code==='wrong_ratio'?e.details:{})});}
  }
  const ok=rows.every(r=>r.ok);
  return {ok,rows,hash:ok?digest(manifest):null,...(ok?{manifest}: {})};

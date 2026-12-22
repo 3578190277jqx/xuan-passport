@@ -26,7 +26,14 @@ test('media preflight rejects fake and wrong-ratio assets, then detects changed 
   makeMedia(dir,assets);
   const cover=path.join(dir,assets.covers['3x4']),valid=fs.readFileSync(cover);
   fs.copyFileSync(path.join(dir,assets.covers['4x3']),cover);
-  p=await call('/api/preview',data);assert.equal(p.media.ok,false);assert.equal(p.media.rows.find(r=>r.role==='3x4').code,'wrong_ratio');
+  p=await call('/api/preview',data);assert.equal(p.media.ok,false);
+  const invalid=p.media.rows.find(r=>r.role==='3x4');
+  assert.equal(invalid.code,'wrong_ratio');
+  assert.equal(invalid.width,320);assert.equal(invalid.height,240);
+  assert.equal(invalid.expectedRatio,'3:4');
+  assert.deepEqual(invalid.crop,{width:180,height:240});
+  assert.equal(p.media.hash,null);assert.equal(p.media.manifest,undefined);
+  assert.equal(p.media.rows.find(r=>r.role==='4x3').ok,true);
   fs.writeFileSync(cover,valid);
   p=await call('/api/preview',data);assert.equal(p.media.ok,true);assert.equal(p.media.rows.length,4);assert.ok(p.media.rows[0].durationSec>0);
   const approved=p.media.hash;

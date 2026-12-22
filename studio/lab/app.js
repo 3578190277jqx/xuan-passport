@@ -173,7 +173,10 @@ function drawMedia(m){
  if(!m){root.textContent='演示模式不读取本地媒体；不能真实导出。';return;}
  root.append(node('strong',m.ok?'素材预检通过':'素材预检未通过'));
  for(const r of m.rows){
-  const info=r.ok?r.width+'×'+r.height+' · '+r.codec+(r.role==='video'?' · '+r.durationSec.toFixed(1)+'秒 · '+(r.audio?'有音轨':'无音轨'):'')+' · '+(r.size/1024).toFixed(1)+' KB':mediaErrors[r.code]||'无法验证';
+  let info=r.ok?r.width+'×'+r.height+' · '+r.codec+(r.role==='video'?' · '+r.durationSec.toFixed(1)+'秒 · '+(r.audio?'有音轨':'无音轨'):'')+' · '+(r.size/1024).toFixed(1)+' KB':mediaErrors[r.code]||'无法验证';
+  if(r.code==='wrong_ratio'&&r.width&&r.height&&r.expectedRatio){
+   info+='：当前 '+r.width+'×'+r.height+'，目标 '+r.expectedRatio+(r.crop?'，建议裁剪为 '+r.crop.width+'×'+r.crop.height:'，请换用尺寸更大的封面');
+  }
   root.append(node('div',mediaLabels[r.role]+' '+(r.ok?'✓ ':'✕ ')+info,r.ok?'positive':'negative'));
  }
  root.append(node('p','预检读取媒体元数据及 SHA-256，未逐帧解码或上传，平台限制仍需人工核对。','note'));
