@@ -6,6 +6,7 @@
 #include "retry_policy.h"
 #include "studio_policy.h"
 #include "ops_policy.h"
+#include "message_policy.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -92,10 +93,12 @@ typedef struct {
     int users, reg, vip;
     int revenue;
     char updated[8];
-    char msg_badge[2][5], msg_time[2][8];
+    char reserved_msg_badge[2][5], reserved_msg_time[2][8]; // Preserve previous RTC layout; badges now use separate RAM.
     int studio_source, studio_counts[XUAN_STUDIO_COUNT];
 } data_t;
 #define DATA_MAGIC 0x4d543036
+static xuan_message_t message_cache[2];
+static bool messages_connected;
 static RTC_DATA_ATTR data_t D; // 深睡后保留，唤醒先显示上次的数
 
 static const struct {
@@ -315,13 +318,13 @@ static void build_messages(lv_obj_t *pg)
 static void render_messages(bool connected)
 {
     for(int i=0;i<2;i++){
-        bool known=D.msg_badge[i][0]!=0;
-        lv_label_set_text(msg_value[i],known?D.msg_badge[i]:"--");
+        bool known=xuan_message_known(&message_cache[i],esp_timer_get_time());
+        lv_label_set_text(msg_value[i],known?message_cache[i].badge:"--");
         lv_obj_align(msg_value[i],LV_ALIGN_TOP_RIGHT,-16,71+i*77);
         lv_obj_set_style_text_color(msg_value[i],lv_color_hex(known&&connected?C_ACCENT:C_T3),0);
         if(!connected) lv_label_set_text(msg_status[i],"未更新");
         else if(!known) lv_label_set_text(msg_status[i],"未获取");
-        else lv_label_set_text_fmt(msg_status[i],"%s 更新",D.msg_time[i]);
+        else lv_label_set_text_fmt(msg_status[i],"%s 更新",message_cache[i].time);
     }
 }
 static void build_studio(lv_obj_t *pg)
@@ -651,7 +654,7 @@ static void render(void)
     } else {
         lv_label_set_text(la_title, "还没有已发布的内容");
     }
-    render_messages(!D.demo);
+    render_messages(messages_connected);
     render_studio(!D.demo);
     // 知识站
     if (D.has_site) {
@@ -908,22 +911,6 @@ static const char *fetch(void)
         n->inter = jint(l, "inter");
         n->hours = jint(l, "hours");
     }
-    cJSON *messages=cJSON_GetObjectItem(j,"messages");
-    for(int i=0;i<2;i++){
-        cJSON *m=cJSON_GetObjectItem(messages,i==0?"douyin":"xhs");
-        cJSON *v=cJSON_GetObjectItem(m,"badge");
-        if(cJSON_IsString(v)){
-            const char *b=v->valuestring;
-            size_t len=strlen(b);
-            if(!strcmp(b,"99+")||(len>=1&&len<=3&&strspn(b,"0123456789")==len&&(len==1||b[0]!='0')))
-                strlcpy(n->msg_badge[i],b,sizeof n->msg_badge[i]);
-        }
-        char ts[32]="";
-        jstr(m,"checkedAt",ts,sizeof ts);
-        if(strlen(ts)>=16&&ts[11]>='0'&&ts[11]<='2'&&ts[12]>='0'&&ts[12]<='9'&&ts[13]==':'&&ts[14]>='0'&&ts[14]<='5'&&ts[15]>='0'&&ts[15]<='9'&&atoi(ts+11)<24)
-            snprintf(n->msg_time[i],sizeof n->msg_time[i],"%02d:%c%c",(atoi(ts+11)+8)%24,ts[14],ts[15]);
-        else n->msg_badge[i][0]=0;
-    }
     cJSON *studio=cJSON_GetObjectItem(j,"studio");
     if(cJSON_IsObject(studio)){
         const char *keys[]={"planned","awaiting","scheduled","published","errors","unknown"};
@@ -961,6 +948,50 @@ static const char *fetch(void)
     lvgl_port_unlock();
     free(n);
     return NULL;
+}
+
+// Read-only message badges, independent of follower snapshots and operations.
+static void fetch_messages(bool wifi_ok)
+{
+    bool received=false;
+    xuan_message_t next[2]={0};
+    int64_t started=esp_timer_get_time();
+    if(wifi_ok&&cfg_host[0]&&cfg_token[0]){
+        char url[128];
+        snprintf(url,sizeof url,"%s%s/api/messages",strstr(cfg_host,"://")?"":"https://",cfg_host);
+        http_buf=malloc(HTTP_MAX);
+        if(http_buf){
+            http_len=0;http_overflow=false;
+            esp_http_client_config_t hc={.url=url,.event_handler=on_http,.crt_bundle_attach=esp_crt_bundle_attach,.timeout_ms=4000};
+            esp_http_client_handle_t c=esp_http_client_init(&hc);
+            if(c){
+                esp_http_client_set_header(c,"x-widget-token",cfg_token);
+                esp_err_t err=esp_http_client_perform(c);
+                int code=esp_http_client_get_status_code(c);
+                esp_http_client_cleanup(c);
+                if(err==ESP_OK&&!http_overflow&&code==200){
+                    http_buf[http_len]=0;
+                    cJSON *j=cJSON_Parse(http_buf);
+                    cJSON *sources[]={cJSON_GetObjectItem(j,"douyin"),cJSON_GetObjectItem(j,"xhs")};
+                    received=cJSON_IsObject(sources[0])&&cJSON_IsObject(sources[1]);
+                    if(received)for(int i=0;i<2;i++){
+                        cJSON *badge=cJSON_GetObjectItem(sources[i],"badge");
+                        cJSON *at=cJSON_GetObjectItem(sources[i],"checkedAt");
+                        cJSON *ttl=cJSON_GetObjectItem(sources[i],"validForSeconds");
+                        if(cJSON_IsString(badge)&&cJSON_IsString(at)&&cJSON_IsNumber(ttl))
+                            xuan_message_set(&next[i],badge->valuestring,at->valuestring,ttl->valuedouble,started);
+                    }
+                    cJSON_Delete(j);
+                }
+            }
+            free(http_buf);http_buf=NULL;
+        }
+    }
+    lvgl_port_lock(0);
+    messages_connected=received;
+    if(received)memcpy(message_cache,next,sizeof next);
+    render_messages(messages_connected);
+    lvgl_port_unlock();
 }
 
 // Separate authenticated aggregate route, independent from social history.
@@ -1035,16 +1066,25 @@ static void net_task(void *arg)
                     // Keep cached numeric values but clearly mark the failure.
                     set_status(why);
                     lvgl_port_lock(0);
-                    render_messages(false); render_studio(false);
+                    render_studio(false);
                     lvgl_port_unlock();
                 } else {
                     failures = 0;
                 }
+                fetch_messages(ok);
                 fetch_ops(ok);
             }
             previous_wifi = wifi_up;
             next_try = esp_timer_get_time() + (int64_t)xuan_retry_seconds(failures) * 1000000;
         }
+        // Expire cached badges even during a network outage; never retain across reboot.
+        lvgl_port_lock(0);
+        bool badge_expired=false;
+        for(int i=0;i<2;i++)if(message_cache[i].badge[0]&&!xuan_message_known(&message_cache[i],esp_timer_get_time())){
+            memset(&message_cache[i],0,sizeof message_cache[i]);badge_expired=true;
+        }
+        if(badge_expired)render_messages(messages_connected);
+        lvgl_port_unlock();
         int soc = battery_soc();
         if (soc >= 0) {
             lvgl_port_lock(0);

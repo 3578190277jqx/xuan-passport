@@ -64,7 +64,14 @@ export function handler(req,res){
  if(req.method!=='GET'||!['/api/widget','/api/operations','/api/health','/api/messages'].includes(req.url))return send(404,{error:'Not found'});
  if(!auth(req))return send(401,{error:'Unauthorized'});
  if(req.url==='/api/health')return send(200,health());
- if(req.url==='/api/messages')return send(200,{douyin:messageBadges.read('douyin'),xhs:messageBadges.read('xhs')});
+ if(req.url==='/api/messages'){
+  const now=Date.now();
+  const current=id=>{
+   const m=messageBadges.read(id,now), at=Date.parse(m.checkedAt);
+   return {...m,validForSeconds:m.badge===null?0:Math.max(0,Math.floor((at+30*60000-now)/1000))};
+  };
+  return send(200,{douyin:current('douyin'),xhs:current('xhs')});
+ }
  if(req.url==='/api/operations'){
   const ops=readOpsSummary(process.env.XUAN_OPS_MODE,process.env.XUAN_OPS_RUNTIME);
   return ops?send(200,ops):send(503,{error:'Operations unavailable'});

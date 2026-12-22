@@ -73,6 +73,14 @@ test('badge-only mode reports separate collection and can serve badges even with
   assert.equal((await fetch(root+'/api/messages',{headers,method:'POST'})).status,404);
   const r=await fetch(root+'/api/messages',{headers});assert.equal(r.status,200);
   const m=await r.json();assert.equal(m.douyin.badge,'99+');assert.equal(m.xhs.badge,null);assert.deepEqual(Object.keys(m).sort(),['douyin','xhs']);
+  assert.ok(m.douyin.validForSeconds>=1798&&m.douyin.validForSeconds<=1800);
+  assert.equal(m.xhs.validForSeconds,0);
+  messageBadges.set('douyin','0',Date.now()-29*60000);
+  let aged=await(await fetch(root+'/api/messages',{headers})).json();
+  assert.equal(aged.douyin.badge,'0');assert.ok(aged.douyin.validForSeconds>=58&&aged.douyin.validForSeconds<=60);
+  messageBadges.set('douyin','99+',Date.now()-31*60000);
+  aged=await(await fetch(root+'/api/messages',{headers})).json();
+  assert.equal(aged.douyin.badge,null);assert.equal(aged.douyin.validForSeconds,0);
  }finally{delete process.env.XUAN_BADGES;put.run(date(),'douyin',0,null,null,'live',new Date().toISOString());put.run(date(),'xhs',0,null,null,'live',new Date().toISOString());}
 });
 test('doctor reports authenticated diagnostic from a synthetic running monitor',async()=>{
