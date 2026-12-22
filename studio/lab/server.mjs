@@ -8,10 +8,11 @@ import {demoReview,reviewExperiment} from './insights.mjs';
 import {registerPlan,distributionStatus} from './registration.mjs';
 import {workspaceRequest,WorkspaceError} from './workspace.mjs';
 import {preflightMedia} from './media.mjs';
+import {experimentRequest,resolveExperiment,assertExperimentSelection} from './experiments.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url)),runtime=path.join(dir,'..','runtime');
 const files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
 const eq=(a,b)=>typeof a==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
-export function createLabHandler({token,demoOnly=false,projectRoot=path.join(runtime,'projects'),dbfile=path.join(runtime,'hub.db'),workspaceFile=path.join(path.dirname(projectRoot),'lab-drafts.db')}){
+export function createLabHandler({token,demoOnly=false,projectRoot=path.join(runtime,'projects'),dbfile=path.join(runtime,'hub.db'),workspaceFile=path.join(path.dirname(projectRoot),'lab-drafts.db'),experimentFile=path.join(path.dirname(projectRoot),'lab-experiments.db')}){
  if(!token)throw new Error('Token required');
  let modelBusy=false;
  return async function handler(req,res){
@@ -27,33 +28,41 @@ export function createLabHandler({token,demoOnly=false,projectRoot=path.join(run
     if(req.url==='/')data=data.replace('__LAB_TOKEN__',token).replace('__DEMO_MODE__',String(demoOnly));
     res.writeHead(200,{'Content-Type':type});return res.end(data);
    }
-   if(req.method!=='POST'||!['/api/draft','/api/preview','/api/export','/api/register','/api/compare','/api/workspace/list','/api/workspace/load','/api/workspace/save','/api/workspace/distribution'].includes(req.url))return send(404,{error:'Not found'});
+   if(req.method!=='POST'||!['/api/draft','/api/preview','/api/export','/api/register','/api/compare','/api/workspace/list','/api/workspace/load','/api/workspace/save','/api/workspace/distribution','/api/experiments/list','/api/experiments/capture','/api/experiments/evaluate'].includes(req.url))return send(404,{error:'Not found'});
    if(req.headers.origin!=='http://'+host||!eq(req.headers['x-lab-token'],token)||!(req.headers['content-type']||'').startsWith('application/json'))return send(403,{error:'Local session required'});
    let bytes=0,chunks=[];
    for await(const chunk of req){bytes+=chunk.length;if(bytes>131072){return send(413,{error:'Request too large'});}chunks.push(chunk);}
    const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+   if(req.url.startsWith('/api/experiments/')){
+    if(demoOnly)return send(403,{error:'Demo cannot access live experiments'});
+    const result=experimentRequest(experimentFile,dbfile,req.url.split('/').at(-1),body,projectRoot);
+    return send(result.created===true?201:200,result);
+   }
    if(req.url.startsWith('/api/workspace/')){
     if(demoOnly)return send(403,{error:'Demo cannot access saved drafts'});
     if(req.url==='/api/workspace/distribution')return send(200,distributionStatus(projectRoot,dbfile,body.id,body.hash));
+    if(req.url==='/api/workspace/save')resolveExperiment(experimentFile,normalizeBrief(body.brief));
     const result=workspaceRequest(workspaceFile,req.url.split('/').at(-1),body);
     return send(result.created===true?201:200,result);
    }
    if(req.url==='/api/draft'){
     const brief=normalizeBrief(body.brief);
-    if(body.mode==='template'){const draft=templateDraft(brief);return send(200,{brief,draft,warnings:draftWarnings(brief,draft)});}
+    if(demoOnly&&brief.experiment)return send(403,{error:'Demo cannot use live experiments'});
+    const experiment=resolveExperiment(experimentFile,brief);
+    if(body.mode==='template'){const draft=templateDraft(brief,experiment);return send(200,{brief,draft,experiment,warnings:draftWarnings(brief,draft)});}
     if(body.mode!=='ollama')return send(400,{error:'Unknown draft mode'});
     if(demoOnly)return send(403,{error:'Demo only'});
     if(modelBusy)return send(409,{error:'Model busy'});
-    modelBusy=true;try{const draft=await generateDraft(brief,body.model);return send(200,{brief,draft,warnings:draftWarnings(brief,draft)});}finally{modelBusy=false;}
+    modelBusy=true;try{const draft=await generateDraft(brief,body.model,fetch,experiment);return send(200,{brief,draft,experiment,warnings:draftWarnings(brief,draft)});}finally{modelBusy=false;}
    }
    if(req.url==='/api/preview'){
-    const brief=normalizeBrief(body.brief),draft=validateDraft(brief,body.draft);
+    const brief=normalizeBrief(body.brief),draft=validateDraft(brief,body.draft);if(demoOnly&&brief.experiment)return send(403,{error:'Demo cannot use live experiments'});assertExperimentSelection(experimentFile,brief,body.choices,draft);
     return send(200,{hash:reviewHash(brief,draft,body.choices,body.assets),warnings:draftWarnings(brief,draft),media:demoOnly?null:preflightMedia(projectRoot,brief.id,body.assets)});
    }
    if(req.url==='/api/export'){
     if(demoOnly)return send(403,{error:'Demo does not export'});
     if(body.confirm!==true)return send(400,{error:'Explicit review required'});
-    const media=preflightMedia(projectRoot,normalizeBrief(body.brief).id,body.assets);
+    assertExperimentSelection(experimentFile,normalizeBrief(body.brief),body.choices,body.draft);const media=preflightMedia(projectRoot,normalizeBrief(body.brief).id,body.assets);
     if(!media.ok||typeof body.mediaHash!=='string'||body.mediaHash!==media.hash)return send(400,{error:'Media changed or invalid; review current files again'});
     const plan=exportPlan(projectRoot,body.brief,body.draft,body.choices,body.assets,body.hash,{hash:media.hash,manifest:media.manifest});
     return send(201,{projectId:plan.id,platforms:Object.keys(plan.platforms),note:'Saved publish.json locally, not registered or sent'});

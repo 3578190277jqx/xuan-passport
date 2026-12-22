@@ -15,6 +15,17 @@
  </div>
  <p id="libraryStatus" class="status" role="status"></p>
 </section>
+<section class="panel draft-library" id="experimentLibrary">
+ <div class="row"><div><h2>运营实验库 / LEARNING LOOP</h2><p class="muted">从同龄数据复盘固定证据，选定一个开头变量，再关联下一条作品；只用真实可比数据入库。</p></div><span id="experimentBadge" class="chip">未关联实验</span></div>
+ <div class="library-controls">
+ <label>已保存实验<select id="experimentSelect"><option value="">请选择实验</option></select></label>
+ <label>本轮开头方式<select id="hookStyle"><option value="question">问题式</option><option value="direct">直接陈述式</option></select></label>
+ <button id="applyExperiment" disabled>关联到当前素材</button><button id="detachExperiment" disabled>解除关联</button>
+ </div>
+ <p id="experimentInfo" class="note">先到下方同龄复盘，生成并保存真实实验卡。模拟卡不能写入真实实验库。</p>
+ <div class="row"><label>待复盘的新作品 ID<input id="experimentCandidate" placeholder="已审核与登记的实验作品"></label><button id="evaluateExperiment" disabled>核验并保存观察结果</button></div>
+ <div id="experimentResults" class="note"></div><p id="experimentStatus" class="status" role="status"></p>
+</section>
 <div class="workspace">
 <section class="panel source"><h2>01 / 素材简报</h2><p class="muted">每行一条已核实事实。初始内容为示例，不是你的账号数据。</p><button class="primary" id="generate">生成三平台草案</button><p id="genstatus" role="status" class="status"></p>
 <label>作品编号<input id="id" value="local-rag-demo" maxlength="64"></label>

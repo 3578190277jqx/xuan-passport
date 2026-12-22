@@ -63,3 +63,9 @@ export function registerPlan(runtime,id,expectedHash,requireMedia=false){
  if(r.status!==0||!registered(dbfile,id,reviewed))throw new Error('Registration not verified; inspect local workbench before retrying');
  return {id,status:'registered',duplicate:false};
 }
+
+export function reviewedExperimentLink(projectRoot,dbfile,id){
+ const reviewed=readReviewed(projectRoot,id);
+ if(!reviewed)return null;
+ return {brief:reviewed.receipt.brief,choices:reviewed.receipt.choices,reviewHash:reviewed.receipt.reviewHash,registered:Boolean(registered(dbfile,id,reviewed))};
+}

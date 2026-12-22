@@ -11,3 +11,5 @@
 .library-controls button{white-space:nowrap;min-height:40px}
 @media(max-width:950px){.library-controls{grid-template-columns:1fr 1fr}.library-controls button:last-child{grid-column:1/-1}}
 @media(max-width:550px){.library-controls{grid-template-columns:1fr}.library-controls button{white-space:normal}}
+
+.hook-edit{display:grid;grid-template-columns:auto auto minmax(0,1fr);align-items:center;gap:8px;margin:6px 0}.hook-edit input[type="text"]{min-width:0;width:100%}.hook-edit input[type="radio"]{width:auto;min-height:0}

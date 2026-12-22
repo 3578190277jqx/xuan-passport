@@ -1,22 +1,22 @@
 const $=id=>document.getElementById(id);
 const token=document.querySelector('meta[name=lab-token]').content,demo=document.querySelector('meta[name=lab-demo]').content==='true';
 const names={douyin:'抖音',xhs:'小红书',bilibili:'B站'};
-let mediaHash=null,distributionRef=null,exportedId=null,exportedHash=null,draft=null,brief=null,hash=null,choices={douyin:0,xhs:0,bilibili:0};
+let activeExperiment=null,experimentCards=[],mediaHash=null,distributionRef=null,exportedId=null,exportedHash=null,draft=null,brief=null,hash=null,choices={douyin:0,xhs:0,bilibili:0};
 const api=async(route,body)=>{
  const r=await fetch(route,{method:'POST',headers:{'Content-Type':'application/json','x-lab-token':token},body:JSON.stringify(body)});
  const j=await r.json();if(!r.ok)throw new Error(j.error||'请求失败');return j;
 };
 function status(id,msg,error=false){$(id).textContent=msg;$(id).classList.toggle('error',error)}
-function currentBrief(){return {id:$('id').value,topic:$('topic').value,audience:$('audience').value,goal:$('goal').value,facts:$('facts').value.split('\n').map(s=>s.trim()).filter(Boolean),schedule:$('schedule').value+':00+08:00'}}
+function currentBrief(){return {id:$('id').value,topic:$('topic').value,audience:$('audience').value,goal:$('goal').value,facts:$('facts').value.split('\n').map(s=>s.trim()).filter(Boolean),schedule:$('schedule').value+':00+08:00',...(activeExperiment?{experiment:activeExperiment}:{})}}
 const assets=()=>({video:$('video').value,covers:{'3x4':$('cover3').value,'4x3':$('cover4').value,'16x9':$('cover16').value}});
 function resetApproval(){mediaHash=null;distributionRef=null;$('refreshDistribution').disabled=true;$('distributionTasks').textContent='未核对当前版本的分发任务。';$('mediaReport').textContent='锁定文案时检查实际视频、封面和文件摘要。';exportedId=null;exportedHash=null;register.disabled=true;hash=null;$('confirmed').checked=false;$('confirmed').disabled=true;$('export').disabled=true;status('exportstatus','');}
 function node(tag,txt,cls){const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e}
 function drawDraft(){
  const root=$('variants');root.className='variantgrid';root.replaceChildren();
  for(const p of Object.keys(names)){
-  const d=draft.platforms[p],el=node('article',undefined,'variant');el.append(node('h3',names[p]));
+  const d=draft.platforms[p],el=node('article',undefined,'variant');el.append(node('h3',names[p]));if(brief.experiment&&experimentCards.find(c=>c.id===brief.experiment.id)?.platform===p)el.append(node('p','实验平台：请选开头 A，并核对是否符合所选风格。','note'));
   const title=node('label','标题','inputlabel'),ti=node('input');ti.value=d.title;ti.addEventListener('input',()=>{d.title=ti.value;resetApproval()});title.append(ti);el.append(title);
-  d.hooks.forEach((h,i)=>{const l=node('label'),r=node('input');r.type='radio';r.name='hook-'+p;r.checked=choices[p]===i;r.addEventListener('change',()=>{choices[p]=i;resetApproval()});l.append(r,node('span',(i===0?'A · ':'B · ')+h));el.append(l)});
+  d.hooks.forEach((h,i)=>{const l=node('div'),r=node('input');r.type='radio';r.setAttribute('aria-label',names[p]+' 选择开头 '+(i===0?'A':'B'));r.name='hook-'+p;r.checked=choices[p]===i;r.addEventListener('change',()=>{choices[p]=i;resetApproval()});const hText=node('input');hText.type='text';hText.value=h;hText.maxLength=90;hText.setAttribute('aria-label',names[p]+' 开头 '+(i===0?'A':'B'));hText.addEventListener('input',()=>{d.hooks[i]=hText.value;resetApproval()});l.className='hook-edit';l.append(r,node('span',i===0?'A':'B'),hText);el.append(l)});
   const text=node('label','正文','inputlabel'),ta=node('textarea');ta.rows=5;ta.value=d.body;ta.addEventListener('input',()=>{d.body=ta.value;resetApproval()});text.append(ta);el.append(text);
   el.append(node('p',d.tags.map(t=>'#'+t).join(' '),'muted'));
   const refs=node('div','素材依据：'+d.factRefs.map(i=>i+'. '+brief.facts[i-1]).join('；'),'refs');el.append(refs);root.append(el)
@@ -61,7 +61,7 @@ function drawReport(r){
   const row=node('tr');row.append(node('td',names[p.platform]||p.platform),node('td',n(p.before?.views)),node('td',n(p.after?.views)));
   row.append(node('td',p.status==='comparable'?(p.deltaRatePoints>0?'+':'')+n(p.deltaRatePoints)+' pp':'待补数据',p.status==='insufficient'?'insufficient':p.deltaRatePoints>0?'positive':p.deltaRatePoints<0?'negative':'muted'));
   const cell=node('td',p.recommendation);
-  if(p.status==='comparable'){cell.append(node('div','采样：'+p.before.ageHours.toFixed(1)+'h / '+p.after.ageHours.toFixed(1)+'h','note'));const btn=node('button','生成下一期实验卡');btn.addEventListener('click',()=>{const e=p.nextExperiment;if(!e)return;experiment.hidden=false;experiment.replaceChildren(node('h3','下一期实验 / '+names[p.platform]),node('p',e.source==='demo'?'模拟假设（不可当成真实成绩）':'基于本期真实采样的探索性假设','note'),node('p',e.hypothesis),node('p','变量：'+e.variable+'；指标：'+e.metric+'；基准 '+e.baselineRate+'%（'+e.baselineViews+' 次播放）'),node('p','控制条件：'+e.controls),node('p','验收：'+e.criterion,'note'));});cell.append(btn)}
+  if(p.status==='comparable'){cell.append(node('div','采样：'+p.before.ageHours.toFixed(1)+'h / '+p.after.ageHours.toFixed(1)+'h','note'));const btn=node('button','生成下一期实验卡');btn.addEventListener('click',()=>{const e=p.nextExperiment;if(!e)return;experiment.hidden=false;experiment.replaceChildren(node('h3','下一期实验 / '+names[p.platform]),node('p',e.source==='demo'?'模拟假设（不可当成真实成绩）':'基于本期真实采样的探索性假设','note'),node('p',e.hypothesis),node('p','变量：'+e.variable+'；指标：'+e.metric+'；基准 '+e.baselineRate+'%（'+e.baselineViews+' 次播放）'),node('p','控制条件：'+e.controls),node('p','验收：'+e.criterion,'note'));if(r.source==='live'&&!demo){const save=node('button','保存到运营实验库');save.addEventListener('click',async()=>{save.disabled=true;try{const v=await api('/api/experiments/capture',{before:r.beforeId,after:r.afterId,days:r.days,platform:p.platform,key:p.experimentKey});await refreshExperiments(v.card.id);status('experimentStatus',v.created?'真实实验卡已保存。可以关联下一条内容。':'此证据已保存，没有重复建卡。');save.textContent='已保存';}catch(err){status('experimentStatus',err.message,true);save.disabled=false;}});experiment.append(save);}else experiment.append(node('p','模拟卡仅供演示，不进入真实实验库。','note'));});cell.append(btn)}
   row.append(cell);body.append(row)
  }
  table.append(body);root.append(table,node('p',r.caution,'note'),experiment)
@@ -100,7 +100,7 @@ function restoreForm(r){
  $('facts').value=b.facts.join('\n');
  $('schedule').value=new Date(Date.parse(b.schedule)+8*3600000).toISOString().slice(0,16);
  $('video').value=r.assets.video;$('cover3').value=r.assets.covers['3x4'];$('cover4').value=r.assets.covers['4x3'];$('cover16').value=r.assets.covers['16x9'];
- brief=b;draft=r.draft;choices=r.choices;
+ brief=b;draft=r.draft;choices=r.choices;activeExperiment=b.experiment??null;if(activeExperiment&&experimentCards.some(c=>c.id===activeExperiment.id)){$('experimentSelect').value=activeExperiment.id;$('hookStyle').value=activeExperiment.style;}syncExperiment();
  resetApproval();drawDraft();
  loadedProject=b.id;headRevision=r.latestRevision;viewRevision=r.revision;
  savedSnapshot=libSnapshot();
@@ -202,3 +202,53 @@ async function refreshDistribution(){
  finally{if(ref===distributionRef)$('refreshDistribution').disabled=false}
 }
 $('refreshDistribution').addEventListener('click',refreshDistribution);
+
+function syncExperiment(){
+ const selected=experimentCards.find(c=>c.id===$('experimentSelect').value);
+ const linked=activeExperiment?experimentCards.find(c=>c.id===activeExperiment.id):null;
+ $('experimentBadge').textContent=activeExperiment?(linked?('已关联 '+names[linked.platform]+' / '+(activeExperiment.style==='question'?'问题式':'直接陈述式')):'已关联实验，等待加载'):'未关联实验';
+ $('applyExperiment').disabled=demo||!selected;
+ $('detachExperiment').disabled=demo||!activeExperiment;
+ $('evaluateExperiment').disabled=demo||!selected||!$('experimentCandidate').value.trim();
+ const info=$('experimentInfo'),out=$('experimentResults');info.replaceChildren();out.replaceChildren();
+ if(!selected){info.textContent='从下方真实复盘保存实验卡，或选择已有卡片。模拟数据不会入库。';return;}
+ info.append(node('p',names[selected.platform]+' · 第 '+selected.days+' 天 · 基准 '+selected.baselineId+' · '+n(selected.baseline.rate)+'% 互动率 / '+n(selected.baseline.views)+' 播放'));
+ info.append(node('p',selected.hypothesis),node('p','控制条件：'+selected.controls,'note'),node('p',selected.caution,'note'));
+ if(!selected.results?.length){out.textContent='尚未记录下一条作品的可比较观察结果。';return;}
+ for(const r of selected.results){out.append(node('div',r.candidateId+' · '+(r.style==='question'?'问题式':'直接陈述式')+' · '+n(r.baseline.rate)+'% → '+n(r.observed.rate)+'% · '+(r.deltaRatePoints>0?'+':'')+n(r.deltaRatePoints)+' pp','note'));}
+ out.append(node('p','以上是同龄观察结果，不是随机 A/B 因果证明。','note'));
+}
+async function refreshExperiments(preferred=null){
+ if(demo)return;
+ const previous=preferred??$('experimentSelect').value;
+ const r=await api('/api/experiments/list',{});experimentCards=r.cards;
+ replaceOptions($('experimentSelect'),experimentCards.map(c=>[c.id,names[c.platform]+' · '+c.baselineId+' · '+c.days+'天']),'请选择实验');
+ if(experimentCards.some(c=>c.id===previous))$('experimentSelect').value=previous;
+ syncExperiment();
+}
+function changeExperiment(next){
+ if(draft&&libSnapshot()!==savedSnapshot&&!window.confirm('关联变化会使当前草稿失效。确定继续？'))return;
+ activeExperiment=next;
+ $('id').dispatchEvent(new Event('input',{bubbles:true}));
+ if(next){
+  const c=experimentCards.find(v=>v.id===next.id);
+  if(c&&[c.beforeId,c.baselineId].includes($('id').value))status('experimentStatus','请填写与基准不同的新作品 ID，再生成。',true);
+  else status('experimentStatus','已设为编辑约束，生成后选择指定平台开头 A，仍需人工核对。');
+ }else status('experimentStatus','已解除关联。');
+ syncExperiment();
+}
+$('experimentSelect').addEventListener('change',syncExperiment);
+$('experimentCandidate').addEventListener('input',syncExperiment);
+$('applyExperiment').addEventListener('click',()=>changeExperiment({id:$('experimentSelect').value,style:$('hookStyle').value}));
+$('detachExperiment').addEventListener('click',()=>changeExperiment(null));
+$('evaluateExperiment').addEventListener('click',async()=>{
+ const id=$('experimentSelect').value,candidateId=$('experimentCandidate').value.trim();$('evaluateExperiment').disabled=true;
+ try{
+  const r=await api('/api/experiments/evaluate',{id,candidateId});
+  if(r.status==='waiting')status('experimentStatus','等待实际发布及符合时间窗口的采样，不生成结果。');
+  else if(r.status==='baseline_changed')status('experimentStatus','基准数据已变化，请从新复盘保存新实验卡。',true);
+  else{await refreshExperiments(id);status('experimentStatus',r.created?'已保存真实观察结果，未自动宣告胜者。':'此观察结果已保存，没有重复建档。');}
+ }catch(e){status('experimentStatus',e.message,true)}finally{syncExperiment()}
+});
+if(!demo)refreshExperiments().catch(e=>status('experimentStatus',e.message,true));
+else{$('experimentSelect').disabled=true;$('hookStyle').disabled=true;$('experimentCandidate').disabled=true;status('experimentStatus','演示模式不访问真实实验库。');syncExperiment()}

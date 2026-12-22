@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {PLATFORMS} from '../policy.mjs';
 const H=3600000;
@@ -37,10 +38,10 @@ function reviewDb(db,beforeId,afterId,days,source){
    const deltaRatePoints=Math.round((after.rate-before.rate)*100)/100;
    const deltaViews=after.views-before.views;
    const nextExperiment={source,variable:'开头风格',metric:'互动率',baselineRate:Math.round(after.rate*100)/100,baselineViews:after.views,
-    hypothesis:deltaRatePoints>0?'假设本期开头风格值得保留；其他条件尽量一致，下一期验证是否维持互动率。':'假设改变开头风格可能提升互动率；下一期只改这一项，复测相同指标。',
+    hypothesis:deltaRatePoints>0?'假设下一期尝试一种开头形式后，同龄互动率能维持本期基准。既有数据没有记录开头风格，不能判断哪种更好。':'假设改变开头风格可能提升互动率；下一期只改这一项，复测相同指标。',
     controls:'主题、时长、形式、发布时间尽量相近。按实际发布后相同天数采样；至少100次播放且四项互动数据完整。',
     criterion:'对比本期同龄互动率，观察是否达到或超过基准；结论仍为探索性，不宣称因果胜出。'};
-   return {platform,status:'comparable',before,after,deltaRatePoints,deltaViews,nextExperiment,recommendation:deltaRatePoints>0?'互动率提升。若只改了开头，保留开头并控制其余条件再测。':deltaRatePoints<0?'互动率下降。下一期只改变开头的一项变量并复测。':'互动率持平。下一期尝试一个新的开头，其他条件保持一致。'};
+   return {platform,status:'comparable',before,after,deltaRatePoints,deltaViews,nextExperiment,experimentKey:createHash('sha256').update(JSON.stringify({source,beforeId,afterId,days,platform,before,after})).digest('hex'),recommendation:deltaRatePoints>0?'互动率提升。若只改了开头，保留开头并控制其余条件再测。':deltaRatePoints<0?'互动率下降。下一期只改变开头的一项变量并复测。':'互动率持平。下一期尝试一个新的开头，其他条件保持一致。'};
   });
   return {source,days,beforeId,afterId,platforms,caution:'观察性比较，不是随机A/B实验；样本差异可能来自主题、受众或发布时间，不能证明文案的因果效果。'};
 }
