@@ -9,7 +9,8 @@ const api=async(route,body)=>{
 function status(id,msg,error=false){$(id).textContent=msg;$(id).classList.toggle('error',error)}
 function currentBrief(){return {id:$('id').value,topic:$('topic').value,audience:$('audience').value,goal:$('goal').value,facts:$('facts').value.split('\n').map(s=>s.trim()).filter(Boolean),schedule:$('schedule').value+':00+08:00',...(activeExperiment?{experiment:activeExperiment}:{})}}
 const assets=()=>({video:$('video').value,covers:{'3x4':$('cover3').value,'4x3':$('cover4').value,'16x9':$('cover16').value}});
-function resetApproval(){mediaHash=null;distributionRef=null;$('refreshDistribution').disabled=true;$('distributionTasks').textContent='未核对当前版本的分发任务。';$('mediaReport').textContent='锁定文案时检查实际视频、封面和文件摘要。';exportedId=null;exportedHash=null;register.disabled=true;hash=null;$('confirmed').checked=false;$('confirmed').disabled=true;$('export').disabled=true;status('exportstatus','');}
+let reviewEpoch=0,previewRequest=0;
+function resetApproval(){reviewEpoch++;mediaHash=null;distributionRef=null;$('refreshDistribution').disabled=true;$('distributionTasks').textContent='未核对当前版本的分发任务。';$('mediaReport').textContent='锁定文案时检查实际视频、封面和文件摘要。';exportedId=null;exportedHash=null;register.disabled=true;hash=null;$('confirmed').checked=false;$('confirmed').disabled=true;$('export').disabled=true;status('exportstatus','');}
 function node(tag,txt,cls){const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e}
 function drawDraft(){
  const root=$('variants');root.className='variantgrid';root.replaceChildren();
@@ -37,19 +38,19 @@ $('generate').addEventListener('click',async()=>{
 });
 const payload=()=>({brief,draft,choices,assets:assets()});
 $('preview').addEventListener('click',async()=>{
- if(!draft)return;resetApproval();const snapshot=JSON.stringify(payload());$('preview').disabled=true;
- try{const r=await api('/api/preview',JSON.parse(snapshot));if(snapshot!==JSON.stringify(payload()))throw new Error('文案已变更，请重新确认');hash=r.hash;mediaHash=r.media?.ok?r.media.hash:null;drawMedia(r.media);$('confirmed').disabled=demo||!mediaHash;$('stage').textContent='03 / 审核与导出';status('exportstatus',(demo?'演示版本 '+hash.slice(0,12)+' 已锁定，正式导出禁用。':'版本 '+hash.slice(0,12)+' 已锁定，勾选人工核对后导出。')+(r.warnings.length?' 风险提示：'+r.warnings.map(w=>names[w.platform]+'：'+w.detail).join(' '):''),r.warnings.length>0)}catch(e){status('exportstatus',e.message,true)}finally{$('preview').disabled=!draft}
+ if(!draft)return;resetApproval();const epoch=reviewEpoch,request=++previewRequest,snapshot=JSON.stringify(payload());$('preview').disabled=true;
+ try{const r=await api('/api/preview',JSON.parse(snapshot));if(epoch!==reviewEpoch)return;if(snapshot!==JSON.stringify(payload()))throw new Error('文案已变更，请重新确认');hash=r.hash;mediaHash=r.media?.ok?r.media.hash:null;drawMedia(r.media);$('confirmed').disabled=demo||!mediaHash;$('stage').textContent='03 / 审核与导出';status('exportstatus',(demo?'演示版本 '+hash.slice(0,12)+' 已锁定，正式导出禁用。':'版本 '+hash.slice(0,12)+' 已锁定，勾选人工核对后导出。')+(r.warnings.length?' 风险提示：'+r.warnings.map(w=>names[w.platform]+'：'+w.detail).join(' '):''),r.warnings.length>0)}catch(e){if(epoch===reviewEpoch)status('exportstatus',e.message,true)}finally{if(request===previewRequest)$('preview').disabled=!draft}
 });
-$('confirmed').addEventListener('change',()=>{$('export').disabled=demo||!hash||!mediaHash||!$('confirmed').checked});
+$('confirmed').addEventListener('change',()=>{$('export').disabled=demo||$('confirmed').disabled||!hash||!mediaHash||!$('confirmed').checked});
 $('export').addEventListener('click',async()=>{
- if(!hash||!mediaHash||!$('confirmed').checked)return;const submittedHash=hash,submittedSnapshot=JSON.stringify(payload());$('export').disabled=true;
- try{const r=await api('/api/export',{...payload(),hash,mediaHash,confirm:true});status('exportstatus','已写入 '+r.projectId+'/publish.json；未上传或发布。');refreshOperations();if(submittedSnapshot===JSON.stringify(payload())){exportedId=r.projectId;exportedHash=submittedHash;register.disabled=false;distributionRef={id:r.projectId,hash:submittedHash};$('refreshDistribution').disabled=false;}$('confirmed').checked=false;$('confirmed').disabled=true;hash=null}
- catch(e){status('exportstatus',e.message,true);$('export').disabled=false}
+ if(demo||$('export').disabled||!hash||!mediaHash||!$('confirmed').checked)return;const epoch=reviewEpoch,submittedHash=hash,submittedSnapshot=JSON.stringify(payload());$('export').disabled=true;$('confirmed').disabled=true;
+ try{const r=await api('/api/export',{...payload(),hash,mediaHash,confirm:true});refreshOperations();if(epoch!==reviewEpoch||submittedSnapshot!==JSON.stringify(payload()))return;status('exportstatus','已写入 '+r.projectId+'/publish.json；未上传或发布。');exportedId=r.projectId;exportedHash=submittedHash;register.disabled=false;distributionRef={id:r.projectId,hash:submittedHash};$('refreshDistribution').disabled=false;$('confirmed').checked=false;$('confirmed').disabled=true;hash=null}
+ catch(e){if(epoch===reviewEpoch){status('exportstatus',e.message,true);$('confirmed').disabled=demo||!hash||!mediaHash;$('export').disabled=$('confirmed').disabled||!$('confirmed').checked}}
 });
 $('register').addEventListener('click',async()=>{
- if(!exportedId||!exportedHash||demo)return;$('register').disabled=true;
- try{const r=await api('/api/register',{id:exportedId,hash:exportedHash,confirm:true});await refreshDistribution();refreshOperations();status('exportstatus',r.duplicate?'计划已存在，没有重复登记。':'麦田日历已登记三平台待发布任务，未上传或发布。')}
- catch(e){status('exportstatus',e.message,true);$('register').disabled=false}
+ if(!exportedId||!exportedHash||demo||$('register').disabled)return;const epoch=reviewEpoch;$('register').disabled=true;
+ try{const r=await api('/api/register',{id:exportedId,hash:exportedHash,confirm:true});refreshOperations();if(epoch!==reviewEpoch)return;await refreshDistribution();if(epoch!==reviewEpoch)return;status('exportstatus',r.duplicate?'计划已存在，没有重复登记。':'麦田日历已登记三平台待发布任务，未上传或发布。')}
+ catch(e){if(epoch===reviewEpoch){status('exportstatus',e.message,true);$('register').disabled=!exportedId||!exportedHash}}
 });
 const n=v=>v===null||v===undefined?'—':Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2});
 function drawReport(r){
@@ -110,10 +111,10 @@ function restoreForm(r){
  $('savedVersion').value=String(r.revision);
 }
 async function reconcileDistribution(r){
- const snapshot=libSnapshot();
+ const epoch=reviewEpoch,snapshot=libSnapshot();
  try{
   const d=await api('/api/workspace/distribution',{id:r.brief.id,hash:r.hash});
-  if(snapshot!==libSnapshot())return;
+  if(epoch!==reviewEpoch||snapshot!==libSnapshot())return;
   drawDistribution(d);distributionRef={id:r.brief.id,hash:r.hash};
  $('refreshDistribution').disabled=false;
  if(d.status==='exported'&&!d.mediaVerified){
@@ -126,7 +127,7 @@ async function reconcileDistribution(r){
   }else if(d.status==='different_version'){
    status('exportstatus','该作品已导出其他版本，不能覆盖现有分发计划。若需重新发布，请使用新作品 ID。',true);
   }
- }catch(e){status('exportstatus','无法核对已导出的计划：'+e.message,true)}
+ }catch(e){if(epoch===reviewEpoch)status('exportstatus','无法核对已导出的计划：'+e.message,true)}
 }
 async function loadRevision(id,revision){
  if(draft&&libSnapshot()!==savedSnapshot&&!window.confirm('当前草稿有未保存的修改。确定载入其他版本？'))return;
