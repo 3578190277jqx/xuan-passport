@@ -73,3 +73,7 @@ npm test
 ## 许可
 
 原项目 [CzzzzzzJ/mdldm-maitian](https://github.com/CzzzzzzJ/mdldm-maitian) 固定版本 b948d17bbed26d1b7174b95ec18b3ae9fe395d14，保留原版权与 MIT 许可。字库基于 Noto Sans SC (SIL OFL 1.1)，详见 THIRD_PARTY_NOTICES.md。平台图标用于标示来源。非官方 FoloToy、抖音、小红书项目。
+
+### 仅消息角标模式
+
+不启用粉丝与作品采集时，仍可通过 `XUAN_BADGES=1` 每10分钟读取本人已登录网页首页可见的消息角标。保持 `XUAN_SYNC` 未设置或为0；不会打开会话、读取私信正文、改变红点或自动回复。不可见角标显示未知。带 token 的 `GET /api/messages` 独立提供角标与检查时间，不依赖粉丝快照；现有固件仍通过 `/api/widget` 读取消息，未来可接入独立接口。

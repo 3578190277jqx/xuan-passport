@@ -33,7 +33,7 @@ function health(){
   messages[id]={state:!Number.isFinite(at)?'missing':at>now||now-at>30*60000?'expired':badge.badge===null?'unavailable':'fresh',checkedAt:badge.checkedAt};
  }
  const states=Object.values(followers).map(p=>p.state);
- return {collection:process.env.XUAN_SYNC==='1'?'enabled':'paused',widget:states.every(s=>s==='fresh'||s==='stale')?(states.includes('stale')?'stale':'ready'):'unavailable',followers,messages};
+ return {collection:process.env.XUAN_SYNC==='1'?'enabled':'paused',badgeCollection:process.env.XUAN_SYNC==='1'||process.env.XUAN_BADGES==='1'?'enabled':'paused',widget:states.every(s=>s==='fresh'||s==='stale')?(states.includes('stale')?'stale':'ready'):'unavailable',followers,messages};
 }
 function stats(){
  const now=Date.now(),platforms=[],history=new Map();
@@ -61,9 +61,10 @@ function auth(req){
 export function handler(req,res){
  res.setHeader('Content-Type','application/json; charset=utf-8');res.setHeader('Cache-Control','no-store');
  function send(code,obj){res.statusCode=code;res.end(JSON.stringify(obj));}
- if(req.method!=='GET'||!['/api/widget','/api/operations','/api/health'].includes(req.url))return send(404,{error:'Not found'});
+ if(req.method!=='GET'||!['/api/widget','/api/operations','/api/health','/api/messages'].includes(req.url))return send(404,{error:'Not found'});
  if(!auth(req))return send(401,{error:'Unauthorized'});
  if(req.url==='/api/health')return send(200,health());
+ if(req.url==='/api/messages')return send(200,{douyin:messageBadges.read('douyin'),xhs:messageBadges.read('xhs')});
  if(req.url==='/api/operations'){
   const ops=readOpsSummary(process.env.XUAN_OPS_MODE,process.env.XUAN_OPS_RUNTIME);
   return ops?send(200,ops):send(503,{error:'Operations unavailable'});
@@ -85,12 +86,12 @@ else if(process.argv.includes('--serve')){
  const host=process.env.XUAN_WIDGET_HOST||'127.0.0.1';
  http.createServer(handler).listen(8787,host,()=>console.log('Widget-only server ready',host,8787));
  // No collection until owner confirms login. Set XUAN_SYNC=1 after confirmation.
- if(process.env.XUAN_SYNC==='1'){
+ if(process.env.XUAN_SYNC==='1'||process.env.XUAN_BADGES==='1'){
   let running=false,nextFollowers=Math.max(Date.now(),(Date.parse(stats()?.now)||0)+6*3600e3);
   const tick=async()=>{if(running)return;running=true;try{
    const badge=await readDouyinBadge();messageBadges.set('douyin',badge);console.log('douyin message badge',badge===null?'unavailable':'available',new Date().toISOString());
    const xhsBadge=await readXhsBadge();messageBadges.set('xhs',xhsBadge);console.log('xhs message badge',xhsBadge===null?'unavailable':'available',new Date().toISOString());
-   if(Date.now()>=nextFollowers){nextFollowers=Date.now()+6*3600e3;try{await sync()}catch{console.log('sync unavailable')}}
+   if(process.env.XUAN_SYNC==='1'&&Date.now()>=nextFollowers){nextFollowers=Date.now()+6*3600e3;try{await sync()}catch{console.log('sync unavailable')}}
   }finally{closeConnection();running=false}};void tick();setInterval(tick,10*60000);
  }
 }

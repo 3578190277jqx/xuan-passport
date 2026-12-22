@@ -15,6 +15,7 @@ try{
   const j=await res.json();
   const states=new Set(['fresh','stale','expired','invalid','missing','unavailable']);
   console.log('Collection: '+(j.collection==='enabled'?'enabled':'paused'));
+  console.log('Badge collection: '+(j.badgeCollection==='enabled'?'enabled':'paused'));
   console.log('Widget: '+(['ready','stale','unavailable'].includes(j.widget)?j.widget:'unknown'));
   for(const source of ['followers','messages'])for(const id of ['douyin','xhs']){
    const p=j[source]?.[id],at=Date.parse(p?.checkedAt);

@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 process.env.MAITIAN_CONFIG=fileURLToPath(new URL('./fixture-config.json',import.meta.url));
 process.env.MAITIAN_DB=':memory:';
 delete process.env.XUAN_SYNC;
+delete process.env.XUAN_BADGES;
 const {handler,messageBadges}=await import('../src/xuan-monitor.mjs');
 const {db}=await import('../src/db.mjs');
 const {config}=await import('../src/config.mjs');
@@ -61,6 +62,18 @@ test('health separates stale, expired, invalid, and unavailable message badges w
  messageBadges.set('douyin','0');
  j=await(await get()).json();
  assert.equal(j.widget,'ready');assert.equal(j.messages.douyin.state,'fresh');
+});
+test('badge-only mode reports separate collection and can serve badges even with no follower snapshots',async()=>{
+ db.exec('DELETE FROM followers');
+ process.env.XUAN_BADGES='1';
+ try{
+  messageBadges.set('douyin','99+');messageBadges.set('xhs',null);
+  const j=await(await get()).json();assert.equal(j.collection,'paused');assert.equal(j.badgeCollection,'enabled');assert.equal(j.widget,'unavailable');
+  assert.equal((await fetch(root+'/api/messages')).status,401);
+  assert.equal((await fetch(root+'/api/messages',{headers,method:'POST'})).status,404);
+  const r=await fetch(root+'/api/messages',{headers});assert.equal(r.status,200);
+  const m=await r.json();assert.equal(m.douyin.badge,'99+');assert.equal(m.xhs.badge,null);assert.deepEqual(Object.keys(m).sort(),['douyin','xhs']);
+ }finally{delete process.env.XUAN_BADGES;put.run(date(),'douyin',0,null,null,'live',new Date().toISOString());put.run(date(),'xhs',0,null,null,'live',new Date().toISOString());}
 });
 test('doctor reports authenticated diagnostic from a synthetic running monitor',async()=>{
  const {stdout}=await promisify(execFile)(process.execPath,[fileURLToPath(new URL('../doctor.mjs',import.meta.url))],{
