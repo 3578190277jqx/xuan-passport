@@ -10,10 +10,11 @@ import {workspaceRequest,WorkspaceError} from './workspace.mjs';
 import {preflightMedia} from './media.mjs';
 import {operationsBoard} from './operations.mjs';
 import {experimentRequest,resolveExperiment,assertExperimentSelection} from './experiments.mjs';
-const dir=path.dirname(fileURLToPath(import.meta.url)),runtime=path.join(dir,'..','runtime');
+import {resolveRuntime} from '../policy.mjs';
+const dir=path.dirname(fileURLToPath(import.meta.url));
 const files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
 const eq=(a,b)=>typeof a==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
-export function createLabHandler({token,demoOnly=false,projectRoot=path.join(runtime,'projects'),dbfile=path.join(runtime,'hub.db'),workspaceFile=path.join(path.dirname(projectRoot),'lab-drafts.db'),experimentFile=path.join(path.dirname(projectRoot),'lab-experiments.db'),clock=Date.now}){
+export function createLabHandler({token,demoOnly=false,runtimeRoot=resolveRuntime(path.join(dir,'..','runtime')),projectRoot=path.join(runtimeRoot,'projects'),dbfile=path.join(runtimeRoot,'hub.db'),workspaceFile=path.join(path.dirname(projectRoot),'lab-drafts.db'),experimentFile=path.join(path.dirname(projectRoot),'lab-experiments.db'),clock=Date.now}){
  if(!token)throw new Error('Token required');
  let modelBusy=false;
  return async function handler(req,res){

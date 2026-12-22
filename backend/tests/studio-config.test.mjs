@@ -20,6 +20,25 @@ import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
+test('a release checkout can reuse an explicitly selected absolute workspace without writing into its source tree',()=>{
+ const fallback=path.resolve('studio/runtime'),external=path.join(tmpdir(),'xuan-release-runtime');
+ assert.equal(policy.resolveRuntime(fallback,{}),fallback);
+ assert.equal(policy.resolveRuntime(fallback,{XUAN_STUDIO_RUNTIME:external}),external);
+ assert.throws(()=>policy.resolveRuntime(fallback,{XUAN_STUDIO_RUNTIME:'relative/runtime'}));
+ assert.equal(policy.makeConfig(policy.resolveRuntime(fallback,{XUAN_STUDIO_RUNTIME:external}),'a'.repeat(48)).rootPath,path.join(external,'projects'));
+});
+test('CLI setup in release mode creates only the selected workspace and retains its manual-only policy',()=>{
+ const runtime=fs.mkdtempSync(path.join(tmpdir(),'xuan-release-cli-'));
+ try{
+  const cli=fileURLToPath(new URL('../../studio/cli.mjs',import.meta.url));
+  const r=spawnSync(process.execPath,[cli,'setup'],{encoding:'utf8',env:{...process.env,XUAN_STUDIO_RUNTIME:runtime}});
+  assert.equal(r.status,0,r.stderr);
+  const c=JSON.parse(fs.readFileSync(path.join(runtime,'config.json'),'utf8'));
+  assert.doesNotThrow(()=>policy.assertManualConfig(c,runtime));
+  assert.equal(fs.existsSync(path.join(runtime,'projects')),true);
+  assert.equal(fs.existsSync(path.join(runtime,'hub.db')),false);
+ }finally{if(path.dirname(path.resolve(runtime))===path.resolve(tmpdir())&&path.basename(runtime).startsWith('xuan-release-cli-'))fs.rmSync(runtime,{recursive:true,force:true});}
+});
 test('upstream plan registers distinct platform tasks once without Chrome or publish',()=>{
  const dir=fs.mkdtempSync(path.join(tmpdir(),'xuan-plan-test-'));
  const base=policy.makeConfig(dir,'a'.repeat(48)),cfg=path.join(dir,'config.json'),dbfile=path.join(dir,'hub.db');

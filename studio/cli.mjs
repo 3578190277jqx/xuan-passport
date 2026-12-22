@@ -3,10 +3,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { makeConfig,assertManualConfig,PLATFORMS } from './policy.mjs';
+import { makeConfig,assertManualConfig,PLATFORMS,resolveRuntime } from './policy.mjs';
 import { readStudioSummary } from '../backend/src/studio-summary.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
-const upstream=path.join(root,'maitian'),runtime=path.join(root,'runtime'),cfg=path.join(runtime,'config.json'),db=path.join(runtime,'hub.db');
+const upstream=path.join(root,'maitian'),runtime=resolveRuntime(path.join(root,'runtime')),cfg=path.join(runtime,'config.json'),db=path.join(runtime,'hub.db');
 const [cmd,arg,p]=process.argv.slice(2);
 const usage='Usage: node studio/cli.mjs setup|demo|summary|web|plan <project>|login <platform>|fill <project> <platform>|review <id>';
 if(!fs.existsSync(path.join(upstream,'src','hub.mjs')))throw new Error('Run git submodule update --init --recursive first');
@@ -15,7 +15,7 @@ if(cmd==='setup'){
  fs.mkdirSync(path.join(runtime,'projects'),{recursive:true});
  if(!fs.existsSync(cfg))fs.writeFileSync(cfg,JSON.stringify(makeConfig(runtime,randomBytes(24).toString('hex')),null,2),{flag:'wx'});
  assertManualConfig(JSON.parse(fs.readFileSync(cfg,'utf8')),runtime);
- console.log('Manual-only local workspace ready. No services started. Config: studio/runtime/config.json');
+ console.log('Manual-only local workspace ready. No services started.');
 }else if(cmd==='demo'){
  run(['src/demo.mjs']);
 }else if(cmd==='summary'){

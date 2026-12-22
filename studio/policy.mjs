@@ -1,4 +1,10 @@
 import path from 'node:path';
+export function resolveRuntime(fallback,env=process.env){
+ const chosen=env.XUAN_STUDIO_RUNTIME;
+ if(chosen===undefined||chosen==='')return path.resolve(fallback);
+ if(typeof chosen!=='string'||!path.isAbsolute(chosen))throw new Error('XUAN_STUDIO_RUNTIME must be an absolute local path');
+ return path.resolve(chosen);
+}
 export const PLATFORMS=Object.freeze(['douyin','xhs','bilibili']);
 const disabled=['channels','kuaishou','zhihu','youtube','x','instagram','threads','wechat','zsz'];
 export function makeConfig(runtime,key){

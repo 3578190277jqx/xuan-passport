@@ -31,7 +31,7 @@ test('HTTP template → reviewed export → real upstream calendar registration,
  fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(runtime,'config.json'),JSON.stringify(config));
  const assets={video:'video.mp4',covers:{'3x4':'cover3.png','4x3':'cover4.png','16x9':'cover16.jpg'}};
  makeMedia(dir,assets);
- const srv=http.createServer(createLabHandler({token,projectRoot:config.rootPath,dbfile:path.join(runtime,'hub.db')}));
+ const srv=http.createServer(createLabHandler({token,runtimeRoot:runtime}));
  await new Promise(r=>srv.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+srv.address().port;
  const call=(route,body)=>fetch(url+route,{method:'POST',headers:{'Content-Type':'application/json','Origin':url,'x-lab-token':token},body:JSON.stringify(body)});
  try{

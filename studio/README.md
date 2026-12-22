@@ -38,3 +38,15 @@ $env:XUAN_STUDIO_MODE = 'live'
 
 ## 当前验证与限制
 本地真实浏览器验证了上游模拟大屏、分发日历和每期复盘；用独立数据库验证只读汇总与认证。未登录真实账号、未上传、未发布、没有把真实采集后台重新打开。麦田平台填写和账号登录行为仍依赖上游适配器及浏览器插件，平台变动时需重新验收。上游 MIT 许可保留在子模块，Xuan 新增适配器与固件使用本仓库 MIT 许可。
+
+## 独立正式版本与数据目录
+
+正式版可使用独立代码目录，持续开发不影响正在运行的工作台。通过绝对路径指定原有工作空间；CLI 和内容实验室都会使用同一个目录，不自动迁移或复制账号、素材和凭证。
+
+```powershell
+$env:XUAN_STUDIO_RUNTIME = 'D:\XuanPassportData'
+node studio/cli.mjs setup
+node studio/lab/server.mjs --serve
+```
+
+已有工作空间应填写原目录（不新建空目录替换历史数据）。监控服务的 XUAN_STUDIO_DB 和 XUAN_OPS_RUNTIME 也应指向这个空间的 hub.db 和根目录。所有真实数据目录不得提交到 Git。
