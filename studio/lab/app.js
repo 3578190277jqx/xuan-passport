@@ -236,6 +236,29 @@ function drawManualReceipts(root,d){
   if(existing){
    const label=node('label','本人已记录（未核验）','inputlabel'),input=node('textarea');input.readOnly=true;input.rows=2;input.value=existing.url;label.append(input);card.append(label,node('p',new Date(existing.recordedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' (UTC+8)','note'));
    card.append(node('p','记录版本 v'+existing.revision+' · 更正不等于重新发布','note'));
+   if(existing.revision>1){
+    const history=node('div',undefined,'receipt-history'),load=node('button','查看更正历史','receipt-history-load'),items=node('div',undefined,'receipt-history-items');
+    load.type='button';history.append(load,items);card.append(history);
+    const ref=distributionRef;let cursor=null,started=false;
+    load.addEventListener('click',async()=>{
+     if(load.disabled||demo||ref!==distributionRef||!history.isConnected)return;
+     load.disabled=true;
+     try{
+      const page=await api('/api/workspace/receipt-history',{...ref,platform:task.platform,limit:10,...(cursor!==null?{beforeRevision:cursor}:{})});
+      if(ref!==distributionRef||!history.isConnected)return;
+      if(page.currentRevision!==existing.revision){items.replaceChildren(node('p','记录已更新，请先刷新分发状态再查看历史。','note'));return;}
+      if(!started){items.replaceChildren();started=true}
+      if(!page.entries.length)items.append(node('p','暂无更正历史','note'));
+      for(const entry of page.entries){
+       const row=node('article',undefined,'variant');
+       row.append(node('p','v'+entry.revision+' · '+(entry.reason==='incorrect_link'?'填错链接':entry.reason==='replaced_post'?'重新发布':'更正')+' · '+new Date(entry.correctedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})+' (UTC+8)','note'));
+       for(const [label,value] of [['旧链接',entry.oldUrl],['更正后链接',entry.newUrl]]){const field=node('label',label,'inputlabel'),input=node('textarea');input.readOnly=true;input.rows=2;input.value=value;field.append(input);row.append(field)}
+       items.append(row);
+      }
+      cursor=page.nextBeforeRevision;load.textContent=cursor===null?'已显示全部更正':'加载更早记录';load.disabled=cursor===null;
+     }catch(e){if(ref===distributionRef&&history.isConnected){items.append(node('p','历史读取失败：'+e.message,'note'));load.disabled=false;}}
+    });
+   }
    if(d.mediaVerified){
     const panel=node('details',undefined,'receipt-correction');panel.append(node('summary','更正误填链接'));
     const field=node('label','正确的公开作品链接','inputlabel'),url=node('input',undefined,'receipt-correction-url');url.type='url';url.placeholder='https://...';field.append(url);

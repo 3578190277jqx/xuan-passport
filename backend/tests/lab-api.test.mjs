@@ -20,6 +20,8 @@ test('demo mode produces template draft, blocks export and local model, displays
  assert.equal((await post('/api/export',{confirm:true})).status,403);
  assert.equal((await post('/api/workspace/distribution',{id:brief.id,hash:'0'.repeat(64)})).status,403);
  assert.equal((await post('/api/workspace/receipt',{id:brief.id,hash:'0'.repeat(64),platform:'douyin',url:'https://www.douyin.com/video/123456789',confirm:true})).status,403);
+ assert.equal((await post('/api/workspace/receipt-history',{id:brief.id,hash:'0'.repeat(64),platform:'douyin'})).status,403);
+ assert.equal((await post('/api/workspace/receipt-history',{id:brief.id,hash:'0'.repeat(64),platform:'douyin'},{'x-lab-token':''})).status,403);
  const c=await post('/api/compare',{mode:'demo'});assert.equal(c.status,200);const j=await c.json();assert.equal(j.source,'demo');assert.equal(j.platforms[0].status,'comparable');
 });
 import fs from 'node:fs';
@@ -51,6 +53,8 @@ test('HTTP template → reviewed export → real upstream calendar registration,
   const two=await resJson(await call('/api/register',{id:brief.id,confirm:true}),200);
   assert.equal(one.duplicate,false);assert.equal(two.duplicate,true);
   assert.equal((await resJson(await call('/api/workspace/distribution',{id:brief.id,hash:pv.hash}),200)).status,'registered');
+  assert.deepEqual(await resJson(await call('/api/workspace/receipt-history',{id:brief.id,hash:pv.hash,platform:'douyin'}),200),{currentRevision:null,entries:[],nextBeforeRevision:null});
+  assert.equal(fs.existsSync(path.join(runtime,'lab-manual-receipts.db')),false);
   assert.equal((await call('/api/export',{...data,hash:pv.hash,mediaHash:pv.media.hash,confirm:true})).status,400);
   const planFile=path.join(dir,'publish.json'),plan=JSON.parse(fs.readFileSync(planFile,'utf8'));plan.name='tampered';fs.writeFileSync(planFile,JSON.stringify(plan));
   assert.equal((await call('/api/workspace/distribution',{id:brief.id,hash:pv.hash})).status,400);

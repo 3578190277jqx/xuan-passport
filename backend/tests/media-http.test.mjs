@@ -79,6 +79,8 @@ test('media preflight rejects fake and wrong-ratio assets, then detects changed 
   const oldDb=new DatabaseSync(path.join(runtime,'lab-manual-receipts.db'));try{oldDb.exec('DROP TABLE manual_receipt_corrections')}finally{oldDb.close()}
   assert.equal((await call('/api/workspace/distribution',{id:brief.id,hash:p.hash})).manualReceipts[0].revision,1);
   assert.equal(saved.receipt.revision,1);
+  const historyReq={id:brief.id,hash:p.hash,platform:'douyin'};
+  const emptyHistory=await call('/api/workspace/receipt-history',historyReq);assert.deepEqual(emptyHistory,{currentRevision:1,entries:[],nextBeforeRevision:null});
   const newUrl='https://www.douyin.com/video/2222222222222222222';
   const change={...receipt,url:newUrl,correction:{expectedUrl:saved.receipt.url,expectedRevision:1,reason:'incorrect_link'}};
   await call('/api/workspace/receipt',{...change,confirm:false},400);
@@ -92,6 +94,15 @@ test('media preflight rejects fake and wrong-ratio assets, then detects changed 
   await call('/api/workspace/receipt',change,409); // ABA must not allow a stale correction
   const correctedState=await call('/api/workspace/distribution',{id:brief.id,hash:p.hash});
   assert.deepEqual(correctedState.manualReceipts,[revert.receipt]);assert.ok(correctedState.tasks.every(t=>t.state==='planned'));
+  const first=await call('/api/workspace/receipt-history',{...historyReq,limit:1});
+  assert.equal(first.currentRevision,3);assert.equal(first.entries.length,1);assert.deepEqual(first.entries[0],{revision:3,oldUrl:newUrl,newUrl:saved.receipt.url,reason:'incorrect_link',correctedAt:revert.receipt.recordedAt});assert.equal(first.nextBeforeRevision,3);
+  const prior=await call('/api/workspace/receipt-history',{...historyReq,limit:1,beforeRevision:first.nextBeforeRevision});
+  assert.equal(prior.entries[0].revision,2);assert.equal(prior.nextBeforeRevision,null);assert.equal(prior.entries[0].oldUrl,saved.receipt.url);
+  assert.equal((await call('/api/workspace/receipt-history',{...historyReq,platform:'xhs'})).currentRevision,null);
+  await call('/api/workspace/receipt-history',{...historyReq,hash:'0'.repeat(64)},409);
+  await call('/api/workspace/receipt-history',{...historyReq,platform:'invalid'},400);
+  await call('/api/workspace/receipt-history',{...historyReq,limit:101},400);
+  await call('/api/workspace/receipt-history',{...historyReq,beforeRevision:0},400);
   const auditDb=new DatabaseSync(path.join(runtime,'lab-manual-receipts.db'),{readOnly:true});try{
    const history=auditDb.prepare('SELECT revision,old_url,new_url,reason FROM manual_receipt_corrections ORDER BY revision').all();
    assert.deepEqual(history.map(r=>({...r})),[{revision:2,old_url:saved.receipt.url,new_url:newUrl,reason:'incorrect_link'},{revision:3,old_url:newUrl,new_url:saved.receipt.url,reason:'incorrect_link'}]);

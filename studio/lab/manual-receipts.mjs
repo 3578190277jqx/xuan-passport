@@ -26,6 +26,22 @@ export function readManualReceipts(file,id,hash){
  if(!fs.existsSync(file))return [];
  const db=new DatabaseSync(file,{readOnly:true});try{return readRows(db,id,hash)}finally{db.close()}
 }
+export function manualReceiptHistory(file,projectRoot,dbfile,input){
+ const {id,hash,platform,limit=10,beforeRevision=Number.MAX_SAFE_INTEGER}=input??{};
+ if(!Object.hasOwn(routes,platform)||typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash)||!Number.isSafeInteger(limit)||limit<1||limit>20||!Number.isSafeInteger(beforeRevision)||beforeRevision<1)throw new WorkspaceError(400,'Invalid receipt history request');
+ if(distributionStatus(projectRoot,dbfile,id,hash).status!=='registered')throw new WorkspaceError(409,'Only the exact registered review has link history');
+ const empty={currentRevision:null,entries:[],nextBeforeRevision:null};
+ if(!fs.existsSync(file))return empty;
+ const db=new DatabaseSync(file,{readOnly:true});
+ try{
+  db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000; BEGIN;');
+  const current=readRows(db,id,hash).find(r=>r.platform===platform);
+  if(!current)return empty;
+  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_receipt_corrections'").get())return {...empty,currentRevision:current.revision};
+  const rows=db.prepare('SELECT revision,old_url AS oldUrl,new_url AS newUrl,reason,corrected_at AS correctedAt FROM manual_receipt_corrections WHERE project_id=? AND review_hash=? AND platform=? AND revision<? ORDER BY revision DESC LIMIT ?').all(id,hash,platform,beforeRevision,limit+1);
+  const entries=rows.slice(0,limit);return {currentRevision:current.revision,entries,nextBeforeRevision:rows.length>limit?entries.at(-1).revision:null};
+ }finally{db.close()}
+}
 export function saveManualReceipt(file,projectRoot,dbfile,input,now=Date.now()){
  if(input?.confirm!==true)throw new WorkspaceError(400,'Explicit user confirmation required');
  const {id,hash,platform,correction}=input,url=cleanLink(platform,input.url);
