@@ -50,3 +50,23 @@ test('demo mode cannot persist or read local drafts; invalid inputs never create
  await post('/api/workspace/load',{id:brief.id},404);
  });
 });
+
+test('revision comparison is read-only, explicit, and covers source, platform copy, hook selection and media',async()=>{
+ await fixture(false,async({post})=>{
+  const {draft}=await post('/api/draft',{brief,mode:'template'});
+  const v1=await post('/api/workspace/save',{brief,draft,choices,assets,expectedRevision:0},201);
+  const next=structuredClone({brief,draft,choices,assets});
+  next.brief.goal='Different goal';next.draft.platforms.douyin.title='New title';next.choices.xhs=0;next.assets.covers['3x4']='other.png';
+  const v2=await post('/api/workspace/save',{...next,expectedRevision:1},201);
+  const result=await post('/api/workspace/diff',{id:brief.id,revision:1});
+  assert.equal(result.fromRevision,1);assert.equal(result.toRevision,2);assert.equal(result.fromHash,v1.hash);assert.equal(result.toHash,v2.hash);
+  assert.deepEqual(result.changes.map(c=>c.field),['brief.goal','draft.platforms.douyin.title','choices.xhs','assets.covers.3x4']);
+  assert.deepEqual(result.changes[0],{field:'brief.goal',before:brief.goal,after:'Different goal'});
+  assert.deepEqual((await post('/api/workspace/diff',{id:brief.id,revision:2})).changes,[]);
+  await post('/api/workspace/diff',{id:brief.id,revision:99},404);
+  await post('/api/workspace/diff',{id:'../escape',revision:1},400);
+  await post('/api/workspace/diff',{id:brief.id,revision:0},400);
+  assert.equal((await post('/api/workspace/load',{id:brief.id})).latestRevision,2);
+ });
+ await fixture(true,async({post,dir})=>{await post('/api/workspace/diff',{id:brief.id,revision:1},403);assert.equal(fs.existsSync(path.join(dir,'drafts.db')),false)});
+});

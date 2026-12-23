@@ -81,6 +81,7 @@ function syncLibrary(){
  $('saveDraft').disabled=demo||libraryBusy||!draft||$('generate').disabled;
  $('loadProject').disabled=demo||libraryBusy||!$('savedProject').value||$('generate').disabled;
  $('loadVersion').disabled=demo||libraryBusy||!$('savedVersion').value||$('savedProject').value!==loadedProject||$('generate').disabled;
+ $('diffVersion').disabled=$('loadVersion').disabled;
  const editing=loadedProject&&draft&&brief.id===loadedProject;
  $('savedRevision').textContent=editing?('v'+viewRevision+' / latest v'+headRevision+(libSnapshot()!==savedSnapshot?' · 未保存修改':'')):'未保存';
  $('saveDraft').textContent=editing&&viewRevision<headRevision?'恢复此版本为新版本':'保存新版本';
@@ -131,7 +132,7 @@ async function reconcileDistribution(r){
 }
 async function loadRevision(id,revision){
  if(draft&&libSnapshot()!==savedSnapshot&&!window.confirm('当前草稿有未保存的修改。确定载入其他版本？'))return;
- libraryBusy=true;syncLibrary();
+ clearRevisionDiff();libraryBusy=true;syncLibrary();
  const snapshot=libSnapshot(),form=JSON.stringify(currentBrief());
  try{
   const r=await api('/api/workspace/load',{id,...(revision===undefined?{}:{revision})});
@@ -140,14 +141,48 @@ async function loadRevision(id,revision){
   libraryStatus('已载入 v'+r.revision+'，需要重新审核。旧版本可以另存为新版本。');
  }catch(e){libraryStatus(e.message,true)}finally{libraryBusy=false;syncLibrary()}
 }
-$('savedProject').addEventListener('change',syncLibrary);
-$('savedVersion').addEventListener('change',syncLibrary);
+let diffRequest=0;
+function clearRevisionDiff(){diffRequest++;$('revisionDiff').replaceChildren()}
+$('savedProject').addEventListener('change',()=>{clearRevisionDiff();syncLibrary()});
+$('savedVersion').addEventListener('change',()=>{clearRevisionDiff();syncLibrary()});
+const diffLabels={topic:'主题',audience:'目标人群',goal:'目标',facts:'素材事实',schedule:'计划时间',experiment:'实验引用',provider:'生成方式',title:'标题',body:'正文',hooks:'开头文案',tags:'标签',factRefs:'素材引用',video:'视频',douyin:'抖音',xhs:'小红书',bilibili:'B站'};
+function diffLabel(field){
+ const parts=field.split('.');
+ if(parts[0]==='choices')return names[parts[1]]+' · 选定开头';
+ if(parts[0]==='assets')return parts[1]==='video'?'视频文件':'封面 '+parts[2];
+ if(parts[1]==='platforms')return names[parts[2]]+' · '+(diffLabels[parts[3]]||parts[3]);
+ return diffLabels[parts.at(-1)]||field;
+}
+function diffValue(field,value){
+ if(value===null)return '未设置';
+ if(field.startsWith('choices.'))return value===0?'A':'B';
+ if(Array.isArray(value))return value.map(String).join('\n');
+ return typeof value==='object'?JSON.stringify(value,null,2):String(value);
+}
+$('diffVersion').addEventListener('click',async()=>{
+ if($('diffVersion').disabled)return;
+ const id=$('savedProject').value,revision=Number($('savedVersion').value),request=++diffRequest,root=$('revisionDiff');
+ root.textContent='正在对比已保存版本…';
+ try{
+  const r=await api('/api/workspace/diff',{id,revision});
+  if(request!==diffRequest||id!==$('savedProject').value||revision!==Number($('savedVersion').value))return;
+  root.replaceChildren(node('p','已保存 v'+r.fromRevision+' → v'+r.toRevision+' 快照 · '+r.changes.length+' 项变更（不含未保存编辑；不会恢复或修改草稿）','note'));
+  for(const c of r.changes){
+   const row=node('details',undefined,'revision-diff-row');row.append(node('summary',diffLabel(c.field)));
+   const columns=node('div',undefined,'revision-diff-columns');
+   for(const [label,value] of [['旧版本',c.before],['最新版本',c.after]]){
+    const box=node('div');box.append(node('strong',label),node('pre',diffValue(c.field,value)));columns.append(box);
+   }
+   row.append(columns);root.append(row);
+  }
+ }catch(e){if(request===diffRequest)root.textContent='对比失败：'+e.message}
+});
 $('loadProject').addEventListener('click',()=>loadRevision($('savedProject').value));
 $('loadVersion').addEventListener('click',()=>loadRevision($('savedProject').value,Number($('savedVersion').value)));
 $('saveDraft').addEventListener('click',async()=>{
  if(!draft||demo||libraryBusy)return;
  const data=JSON.parse(libSnapshot()),snapshot=libSnapshot(),expected=data.brief.id===loadedProject?headRevision:0;
- libraryBusy=true;syncLibrary();
+ clearRevisionDiff();libraryBusy=true;syncLibrary();
  try{
   const r=await api('/api/workspace/save',{...data,expectedRevision:expected});
   loadedProject=r.id;headRevision=viewRevision=r.revision;savedSnapshot=snapshot;

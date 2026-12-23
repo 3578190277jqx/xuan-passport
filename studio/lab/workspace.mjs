@@ -27,6 +27,28 @@ export function workspaceRequest(file,action,input){
   if(!fs.existsSync(file))return {projects:[]};
   return withDb(file,db=>({projects:db.prepare('SELECT r.id,r.revision,r.topic,r.updated_at AS updatedAt FROM revisions r JOIN (SELECT id,MAX(revision) AS revision FROM revisions GROUP BY id) x ON r.id=x.id AND r.revision=x.revision ORDER BY r.updated_at DESC,r.id').all()}));
  }
+ if(action==='diff'){
+  const id=projectId(input.id),rev=input.revision;
+  if(!validRevision(rev))throw new WorkspaceError(400,'Invalid revision');
+  if(!fs.existsSync(file))throw new WorkspaceError(404,'Draft not found');
+  const db=new DatabaseSync(file,{readOnly:true});
+  try{
+   const rows=db.prepare('SELECT revision,hash,payload FROM revisions WHERE id=? AND (revision=? OR revision=(SELECT MAX(revision) FROM revisions WHERE id=?)) ORDER BY revision').all(id,rev,id);
+   const from=rows.find(r=>r.revision===rev),to=rows.at(-1);
+   if(!from||!to)throw new WorkspaceError(404,'Revision not found');
+   const before=JSON.parse(from.payload),after=JSON.parse(to.payload),changes=[];
+   const add=(field,b,a)=>{b=b??null;a=a??null;if(JSON.stringify(b)!==JSON.stringify(a))changes.push({field,before:b,after:a})};
+   for(const key of ['topic','audience','goal','facts','schedule','experiment'])add('brief.'+key,before.brief[key],after.brief[key]);
+   add('draft.provider',before.draft.provider,after.draft.provider);
+   for(const platform of ['douyin','xhs','bilibili']){
+    for(const key of ['title','body','hooks','tags','factRefs'])add('draft.platforms.'+platform+'.'+key,before.draft.platforms[platform][key],after.draft.platforms[platform][key]);
+   }
+   for(const platform of ['douyin','xhs','bilibili'])add('choices.'+platform,before.choices[platform],after.choices[platform]);
+   add('assets.video',before.assets.video,after.assets.video);
+   for(const ratio of ['3x4','4x3','16x9'])add('assets.covers.'+ratio,before.assets.covers[ratio],after.assets.covers[ratio]);
+   return {id,fromRevision:from.revision,toRevision:to.revision,fromHash:from.hash,toHash:to.hash,changes};
+  }finally{db.close()}
+ }
  if(action==='load'){
   const id=projectId(input.id),rev=input.revision;
   if(rev!==undefined&&!validRevision(rev))throw new WorkspaceError(400,'Invalid revision');

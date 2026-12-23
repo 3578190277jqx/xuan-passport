@@ -20,9 +20,11 @@
   <button id="loadProject">载入最新版本</button>
   <label>历史版本<select id="savedVersion"><option value="">先载入作品</option></select></label>
   <button id="loadVersion" disabled>查看此版本</button>
+  <button id="diffVersion" disabled>对比历史与最新</button>
   <button class="primary" id="saveDraft" disabled>保存新版本</button>
  </div>
  <p id="libraryStatus" class="status" role="status"></p>
+ <div id="revisionDiff" aria-live="polite"></div>
 </section>
 <section class="panel draft-library" id="experimentLibrary">
  <div class="row"><div><h2>运营实验库 / LEARNING LOOP</h2><p class="muted">从同龄数据复盘固定证据，选定一个开头变量，再关联下一条作品；只用真实可比数据入库。</p></div><span id="experimentBadge" class="chip">未关联实验</span></div>
