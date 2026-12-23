@@ -37,16 +37,29 @@ test('media preflight rejects fake and wrong-ratio assets, then detects changed 
   fs.writeFileSync(cover,valid);
   p=await call('/api/preview',data);assert.equal(p.media.ok,true);assert.equal(p.media.rows.length,4);assert.ok(p.media.rows[0].durationSec>0);
   const approved=p.media.hash;
+  const missing=await call('/api/workspace/distribution',{id:brief.id,hash:p.hash});
+  assert.equal(missing.status,'not_exported');assert.equal(missing.copyPackage,undefined);
   fs.appendFileSync(cover,Buffer.from('changed'));
   await call('/api/export',{...data,hash:p.hash,mediaHash:approved,confirm:true},400);
   fs.writeFileSync(cover,valid);
   await call('/api/export',{...data,hash:p.hash,mediaHash:approved,confirm:true},201);
+  const exported=await call('/api/workspace/distribution',{id:brief.id,hash:p.hash});
+  const copy=exported.copyPackage;
+  assert.equal(copy.reviewHash,p.hash);
+  assert.equal(copy.schedule,new Date(brief.schedule).toISOString());
+  assert.deepEqual(copy.platforms.map(v=>v.platform),['douyin','xhs','bilibili']);
+  const plan=JSON.parse(fs.readFileSync(path.join(dir,'publish.json'),'utf8'));
+  for(const v of copy.platforms){const original=plan.platforms[v.platform];assert.deepEqual(v,{platform:v.platform,title:original.title,body:original.body??original.desc,tags:original.topics??original.tags,video:plan.video,covers:original.covers.map(ratio=>({ratio,file:plan.covers[ratio]}))});}
+  const other=await call('/api/workspace/distribution',{id:brief.id,hash:'0'.repeat(64)});
+  assert.equal(other.status,'different_version');assert.equal(other.copyPackage,undefined);
   fs.appendFileSync(cover,Buffer.from('changed after export'));
+  const changed=await call('/api/workspace/distribution',{id:brief.id,hash:p.hash});
+  assert.equal(changed.mediaVerified,false);assert.equal(changed.copyPackage,undefined);
   await call('/api/register',{id:brief.id,hash:p.hash,confirm:true},400);
   fs.writeFileSync(cover,valid);
   await call('/api/register',{id:brief.id,hash:p.hash,confirm:true});
   const status=await call('/api/workspace/distribution',{id:brief.id,hash:p.hash});
-  assert.equal(status.status,'registered');assert.equal(status.mediaVerified,true);
+  assert.equal(status.status,'registered');assert.equal(status.mediaVerified,true);assert.deepEqual(status.copyPackage,copy);
   assert.deepEqual(status.tasks.map(x=>x.state),['planned','planned','planned']);
   const db=new DatabaseSync(path.join(runtime,'hub.db'));
   try{

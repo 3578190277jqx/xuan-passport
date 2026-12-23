@@ -44,7 +44,7 @@ $('preview').addEventListener('click',async()=>{
 $('confirmed').addEventListener('change',()=>{$('export').disabled=demo||$('confirmed').disabled||!hash||!mediaHash||!$('confirmed').checked});
 $('export').addEventListener('click',async()=>{
  if(demo||$('export').disabled||!hash||!mediaHash||!$('confirmed').checked)return;const epoch=reviewEpoch,submittedHash=hash,submittedSnapshot=JSON.stringify(payload());$('export').disabled=true;$('confirmed').disabled=true;
- try{const r=await api('/api/export',{...payload(),hash,mediaHash,confirm:true});refreshOperations();if(epoch!==reviewEpoch||submittedSnapshot!==JSON.stringify(payload()))return;status('exportstatus','已写入 '+r.projectId+'/publish.json；未上传或发布。');exportedId=r.projectId;exportedHash=submittedHash;register.disabled=false;distributionRef={id:r.projectId,hash:submittedHash};$('refreshDistribution').disabled=false;$('confirmed').checked=false;$('confirmed').disabled=true;hash=null}
+ try{const r=await api('/api/export',{...payload(),hash,mediaHash,confirm:true});refreshOperations();if(epoch!==reviewEpoch||submittedSnapshot!==JSON.stringify(payload()))return;status('exportstatus','已写入 '+r.projectId+'/publish.json；未上传或发布。');exportedId=r.projectId;exportedHash=submittedHash;register.disabled=false;distributionRef={id:r.projectId,hash:submittedHash};$('refreshDistribution').disabled=false;$('confirmed').checked=false;$('confirmed').disabled=true;hash=null;await refreshDistribution()}
  catch(e){if(epoch===reviewEpoch){status('exportstatus',e.message,true);$('confirmed').disabled=demo||!hash||!mediaHash;$('export').disabled=$('confirmed').disabled||!$('confirmed').checked}}
 });
 $('register').addEventListener('click',async()=>{
@@ -183,11 +183,26 @@ function drawMedia(m){
  root.append(node('p','预检读取媒体元数据及 SHA-256，未逐帧解码或上传，平台限制仍需人工核对。','note'));
 }
 const taskLabels={planned:'计划中',pending:'等待',running:'处理中',filled:'已填表',awaiting_user:'待人工发布',scheduled:'已定时',published:'本地记录已发布',failed:'异常',not_logged_in:'未登录',stopped:'已停止',skipped:'跳过',unknown:'未知'};
+function drawCopyPackage(root,pack){
+ if(!pack)return;
+ const section=node('div',undefined,'copy-package');
+ section.append(node('h3','已审核分平台文案'),node('p','手动选择复制，不自动上传或发布。版本 '+pack.reviewHash.slice(0,12)+' · '+new Date(pack.schedule).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' (UTC+8)','note'));
+ for(const item of pack.platforms){
+  const card=node('article',undefined,'variant');card.append(node('h3',names[item.platform]||item.platform));
+  for(const [label,value,rows] of [['标题',item.title,2],['正文',item.body,5],['标签',item.tags.map(t=>'#'+t).join(' '),2]]){
+   const field=node('label',label,'inputlabel'),input=node('textarea');input.readOnly=true;input.rows=rows;input.value=value;input.setAttribute('aria-label',(names[item.platform]||item.platform)+' '+label);field.append(input);card.append(field);
+  }
+  card.append(node('p','视频: '+item.video+'\n封面: '+item.covers.map(c=>c.ratio+' '+c.file).join(' / '),'note'));section.append(card);
+ }
+ root.append(section);
+}
+
 function drawDistribution(d){
  const root=$('distributionTasks');root.replaceChildren();
  if(d.status==='different_version'){root.textContent='登记计划属于其他版本，不能覆盖。';return;}
  if(d.status==='not_exported'){root.textContent='尚未导出本地计划。';return;}
  root.append(node('p',d.mediaVerified?'素材摘要与已审核版本相符':'旧版未验证素材或当前素材有变动','note'));
+ drawCopyPackage(root,d.copyPackage);
  if(!d.tasks.length){root.append(node('p','已导出，尚未登记任务。'));return;}
  for(const t of d.tasks){
   root.append(node('div',(names[t.platform]||t.platform)+' · '+(taskLabels[t.state]||taskLabels.unknown)+(t.publishedAt?' · '+t.publishedAt:'')+(t.updatedAt?' （记录更新 '+t.updatedAt+'）':'')));

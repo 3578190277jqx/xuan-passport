@@ -77,3 +77,7 @@ Opt-in only, no real collection or publishing is required. From the backend work
 ## Local asset catalog / 本地素材库
 
 Enter an existing work ID and click 查找素材 to list MP4, PNG and JPEG candidates directly inside that work directory. The catalog exposes only relative names, file kind and byte size, never file contents, absolute paths, subdirectories or symlink targets. It scans at most 256 entries and displays up to 64 candidates, with an explicit truncation notice; nested assets can still be entered manually. Assign a video or a cover slot from the results. Selection invalidates the previous review; pixel dimensions, ratios, duration and SHA-256 are checked only by the existing explicit media preflight, not by catalog discovery. The demo mode cannot list real assets. No upload, copy, rename, database mutation or publication is performed by discovery.
+
+## 已审核文案手动复制
+
+审核导出后，分发状态区显示抖音、小红书、B站各自的只读标题、正文、标签和素材文件名。仅当计划版本与审核凭证、素材摘要全部匹配时展示；再次编辑、重新审核或重新核对发现素材变动后隐藏。手动选择文字复制，不会读取剪贴板、登录平台、上传或发布。

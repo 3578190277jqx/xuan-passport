@@ -47,7 +47,12 @@ export function distributionStatus(projectRoot,dbfile,id,hash){
  if(reviewed.receipt.reviewHash!==hash)return {id,status:'different_version'};
  const tasks=registered(dbfile,id,reviewed);
  const mediaVerified=reviewed.receipt.version===2&&verifyMediaManifest(projectRoot,id,reviewed.receipt.assets,reviewed.receipt.media);
- return {id,status:tasks?'registered':'exported',mediaVerified,tasks:tasks||[]};
+ const {plan,receipt}=reviewed;
+ const copyPackage=mediaVerified?{reviewHash:receipt.reviewHash,schedule:plan.schedule,platforms:PLATFORMS.map(platform=>{
+  const v=plan.platforms[platform];
+  return {platform,title:v.title,body:v.body??v.desc,tags:v.topics??v.tags,video:plan.video,covers:v.covers.map(ratio=>({ratio,file:plan.covers[ratio]}))};
+ })}:undefined;
+ return {id,status:tasks?'registered':'exported',mediaVerified,tasks:tasks||[],...(copyPackage?{copyPackage}:{})};
 }
 export function registerPlan(runtime,id,expectedHash,requireMedia=false){
  validId(id);
