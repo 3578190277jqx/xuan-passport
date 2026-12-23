@@ -82,6 +82,7 @@ function syncLibrary(){
  $('loadProject').disabled=demo||libraryBusy||!$('savedProject').value||$('generate').disabled;
  $('loadVersion').disabled=demo||libraryBusy||!$('savedVersion').value||$('savedProject').value!==loadedProject||$('generate').disabled;
  $('diffVersion').disabled=$('loadVersion').disabled;
+ $('forkVersion').disabled=$('loadVersion').disabled||!$('forkId').value.trim()||!$('forkSchedule').value;
  const editing=loadedProject&&draft&&brief.id===loadedProject;
  $('savedRevision').textContent=editing?('v'+viewRevision+' / latest v'+headRevision+(libSnapshot()!==savedSnapshot?' · 未保存修改':'')):'未保存';
  $('saveDraft').textContent=editing&&viewRevision<headRevision?'恢复此版本为新版本':'保存新版本';
@@ -176,6 +177,20 @@ $('diffVersion').addEventListener('click',async()=>{
    row.append(columns);root.append(row);
   }
  }catch(e){if(request===diffRequest)root.textContent='对比失败：'+e.message}
+});
+
+for(const field of ['forkId','forkSchedule'])$(field).addEventListener('input',syncLibrary);
+$('forkVersion').addEventListener('click',async()=>{
+ if($('forkVersion').disabled)return;
+ const id=$('savedProject').value,revision=Number($('savedVersion').value),newId=$('forkId').value.trim(),schedule=$('forkSchedule').value+':00+08:00';
+ libraryBusy=true;syncLibrary();
+ try{
+  const r=await api('/api/workspace/fork',{id,revision,newId,schedule,confirm:true});
+  $('forkId').value='';$('forkSchedule').value='';
+  try{await refreshProjects();libraryStatus('已创建独立草稿 '+r.id+' v1。请在作品列表选择新草稿，重新准备素材并审核。原作品未修改。')}
+  catch(e){libraryStatus('独立草稿 '+r.id+' 创建成功；列表刷新失败，请重新加载页面。',true)}
+ }catch(e){libraryStatus('创建独立草稿失败：'+e.message,true)}
+ finally{libraryBusy=false;syncLibrary()}
 });
 $('loadProject').addEventListener('click',()=>loadRevision($('savedProject').value));
 $('loadVersion').addEventListener('click',()=>loadRevision($('savedProject').value,Number($('savedVersion').value)));

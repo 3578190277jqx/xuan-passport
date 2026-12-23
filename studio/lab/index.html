@@ -23,6 +23,14 @@
   <button id="diffVersion" disabled>对比历史与最新</button>
   <button class="primary" id="saveDraft" disabled>保存新版本</button>
  </div>
+ <details class="revision-diff-row"><summary>从选中历史版本创建新作品草稿</summary>
+ <p class="note">仅复用已保存的选题、事实、文案和开头选择；不复制素材文件、审核、实验绑定或分发记录。填写新 ID 和时间后创建，原作品不变。</p>
+ <div class="library-controls">
+ <label>新作品 ID<input id="forkId" placeholder="new-series-02" maxlength="64"></label>
+ <label>新发布时间（北京时间）<input id="forkSchedule" type="datetime-local"></label>
+ <button id="forkVersion" disabled>创建独立草稿</button>
+ </div>
+ </details>
  <p id="libraryStatus" class="status" role="status"></p>
  <div id="revisionDiff" aria-live="polite"></div>
 </section>

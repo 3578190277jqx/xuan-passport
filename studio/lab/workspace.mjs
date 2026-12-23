@@ -21,11 +21,36 @@ function open(file){
 }
 function withDb(file,fn){const db=open(file);try{return fn(db)}finally{db.close()}}
 const latest=(db,id)=>db.prepare('SELECT revision,hash FROM revisions WHERE id=? ORDER BY revision DESC LIMIT 1').get(id);
-export function workspaceRequest(file,action,input){
+export function workspaceRequest(file,action,input,targets={}){
  if(!input||typeof input!=='object'||Array.isArray(input))throw new WorkspaceError(400,'Invalid workspace input');
  if(action==='list'){
   if(!fs.existsSync(file))return {projects:[]};
   return withDb(file,db=>({projects:db.prepare('SELECT r.id,r.revision,r.topic,r.updated_at AS updatedAt FROM revisions r JOIN (SELECT id,MAX(revision) AS revision FROM revisions GROUP BY id) x ON r.id=x.id AND r.revision=x.revision ORDER BY r.updated_at DESC,r.id').all()}));
+ }
+ if(action==='fork'){
+  const id=projectId(input.id),newId=projectId(input.newId),rev=input.revision;
+  if(!validRevision(rev)||input.confirm!==true)throw new WorkspaceError(400,'Explicit source revision and confirmation required');
+  if(!fs.existsSync(file))throw new WorkspaceError(404,'Draft not found');
+  return withDb(file,db=>{
+   db.exec('BEGIN IMMEDIATE');
+   try{
+    if(latest(db,newId))throw new WorkspaceError(409,'Project ID already exists');
+    if(targets.projectRoot&&fs.existsSync(targets.projectRoot)&&fs.readdirSync(targets.projectRoot).some(name=>name.toLowerCase()===newId))throw new WorkspaceError(409,'Project directory already exists');
+    if(targets.dbfile&&fs.existsSync(targets.dbfile)){
+     const hub=new DatabaseSync(targets.dbfile,{readOnly:true});
+     try{if(hub.prepare("SELECT 1 FROM sqlite_master WHERE name='episodes' AND type='table'").get()&&hub.prepare('SELECT 1 FROM episodes WHERE lower(id)=?').get(newId))throw new WorkspaceError(409,'Project already registered');}finally{hub.close()}
+    }
+    const row=db.prepare('SELECT payload FROM revisions WHERE id=? AND revision=?').get(id,rev);
+    if(!row)throw new WorkspaceError(404,'Revision not found');
+    const source=JSON.parse(row.payload),base={...source.brief,id:newId,schedule:input.schedule};delete base.experiment;
+    const brief=normalizeBrief(base),draft=validateDraft(brief,source.draft),choices=normalizedChoices(source.choices);
+    // New project starts with only suggested filenames; never copy source media or approvals.
+    const assets=normalizedAssets({video:'video.mp4',covers:{'3x4':'cover-3x4.png','4x3':'cover-4x3.png','16x9':'cover-16x9.png'}});
+    const hash=reviewHash(brief,draft,choices,assets),payload=JSON.stringify({brief,draft,choices,assets});
+    db.prepare('INSERT INTO revisions VALUES (?,?,?,?,?,?)').run(newId,1,hash,payload,brief.topic,new Date().toISOString());
+    db.exec('COMMIT');return {id:newId,revision:1,hash,created:true};
+   }catch(e){db.exec('ROLLBACK');throw e}
+  });
  }
  if(action==='diff'){
   const id=projectId(input.id),rev=input.revision;

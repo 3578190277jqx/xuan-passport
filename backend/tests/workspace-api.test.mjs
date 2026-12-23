@@ -4,6 +4,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
+import {DatabaseSync} from 'node:sqlite';
+import {workspaceRequest} from '../../studio/lab/workspace.mjs';
 import {createLabHandler} from '../../studio/lab/server.mjs';
 const token='local-test';
 const brief={id:'synthetic-draft',topic:'Test topic',audience:'Students',goal:'Learn',facts:['Test fact one','Test fact two'],schedule:'2027-01-01T18:00:00+08:00'};
@@ -69,4 +71,48 @@ test('revision comparison is read-only, explicit, and covers source, platform co
   assert.equal((await post('/api/workspace/load',{id:brief.id})).latestRevision,2);
  });
  await fixture(true,async({post,dir})=>{await post('/api/workspace/diff',{id:brief.id,revision:1},403);assert.equal(fs.existsSync(path.join(dir,'drafts.db')),false)});
+});
+
+test('fork saved revision into a new draft without carrying assets or distribution state',async()=>{
+ await fixture(false,async({post,dir})=>{
+  const {draft}=await post('/api/draft',{brief,mode:'template'});
+  const v1=await post('/api/workspace/save',{brief,draft,choices,assets,expectedRevision:0},201);
+  const next=structuredClone(draft);next.platforms.douyin.title='Later title';
+  await post('/api/workspace/save',{brief,draft:next,choices,assets,expectedRevision:1},201);
+  const request={id:brief.id,revision:1,newId:'new-story',schedule:'2027-01-02T18:00:00+08:00',confirm:true};
+  const fork=await post('/api/workspace/fork',request,201);
+  assert.equal(fork.id,'new-story');assert.equal(fork.revision,1);assert.notEqual(fork.hash,v1.hash);
+  const copy=await post('/api/workspace/load',{id:fork.id});
+  assert.deepEqual(copy.draft,draft);assert.deepEqual(copy.choices,choices);
+  assert.equal(copy.brief.schedule,'2027-01-02T10:00:00.000Z');
+  assert.equal(copy.assets.video,'video.mp4');assert.equal(copy.assets.covers['3x4'],'cover-3x4.png');
+  assert.equal(copy.history.length,1);assert.equal((await post('/api/workspace/load',{id:brief.id})).latestRevision,2);
+  assert.equal((await post('/api/workspace/distribution',{id:fork.id,hash:fork.hash})).status,'not_exported');
+  await post('/api/workspace/fork',request,409);
+  await post('/api/workspace/fork',{...request,newId:brief.id},409);
+  await post('/api/workspace/fork',{...request,newId:'../bad'},400);
+  await post('/api/workspace/fork',{...request,newId:'missing-source',revision:99},404);
+  await post('/api/workspace/fork',{...request,newId:'no-confirm',confirm:false},400);
+  await post('/api/workspace/fork',{...request,newId:'no-date',schedule:''},400);
+  fs.mkdirSync(path.join(dir,'projects','existing-media'),{recursive:true});
+  await post('/api/workspace/fork',{...request,newId:'existing-media'},409);
+  assert.equal((await post('/api/workspace/list',{})).projects.length,2);
+  assert.equal(fs.existsSync(path.join(dir,'projects','new-story')),false);
+  assert.equal(fs.existsSync(path.join(dir,'hub.db')),false);
+  const hub=new DatabaseSync(path.join(dir,'hub.db'));hub.exec("CREATE TABLE episodes(id TEXT PRIMARY KEY); INSERT INTO episodes VALUES ('old-registered')");hub.close();
+  await post('/api/workspace/fork',{...request,newId:'old-registered'},409);
+  assert.equal((await post('/api/workspace/list',{})).projects.length,2);
+ });
+ await fixture(true,async({post,dir})=>{await post('/api/workspace/fork',{},403);assert.equal(fs.existsSync(path.join(dir,'drafts.db')),false)});
+});
+
+test('fork detaches a source experiment without editing the source',async()=>{
+ await fixture(false,async({post,dir})=>{
+  const {draft}=await post('/api/draft',{brief,mode:'template'});
+  const experiment={id:'a'.repeat(64),style:'direct'};
+  workspaceRequest(path.join(dir,'drafts.db'),'save',{brief:{...brief,experiment},draft,choices,assets,expectedRevision:0});
+  await post('/api/workspace/fork',{id:brief.id,revision:1,newId:'next-story',schedule:'2027-01-02T18:00:00+08:00',confirm:true},201);
+  assert.equal((await post('/api/workspace/load',{id:'next-story'})).brief.experiment,undefined);
+  assert.deepEqual((await post('/api/workspace/load',{id:brief.id})).brief.experiment,experiment);
+ });
 });
