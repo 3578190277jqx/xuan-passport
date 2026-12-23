@@ -66,4 +66,7 @@
 <section class="panel analysis"><div class="row"><div><h2>04 / 同龄内容复盘</h2><p class="muted">按同一平台、实际发布时间与相近采样时点比较，不把缺失当成 0，也不把相关性当因果。</p></div><button id="demoReview">载入模拟对照</button></div>
 <div class="reviewform"><label>上期作品编号<input id="before" placeholder="真实麦田 ID"></label><label>本期作品编号<input id="after" placeholder="真实麦田 ID"></label><label>发布后天数<select id="days"><option value="1">第 1 天</option><option value="3">第 3 天</option><option value="7">第 7 天</option></select></label><button id="liveReview">读取真实工作库</button></div>
 <div id="review" class="empty">点击模拟对照了解证据规则；真实数据需要有实际发布时间和完整采样。</div></section>
+<section class="panel analysis"><div class="row"><div><h2>人工记录同龄对比 / MANUAL COMPARISON</h2><p class="muted">仅比较同一平台、同一 D1/D3/D7 窗口的本人记录。不是平台核验数据，不生成实验结论。</p></div></div>
+<div class="reviewform"><label>基准作品 ID<input id="manualBefore" placeholder="已登记作品 ID"></label><label>对比作品 ID<input id="manualAfter" placeholder="另一个已登记作品 ID"></label><label>平台<select id="manualPlatform"><option value="douyin">抖音</option><option value="xhs">小红书</option><option value="bilibili">B站</option></select></label><label>观察窗口<select id="manualDays"><option value="1">D1</option><option value="3">D3</option><option value="7">D7</option></select></label><button id="manualCompare">对比人工记录</button></div>
+<div id="manualComparison" class="note" role="status">输入两个不同已登记作品 ID。</div></section>
 <footer>工作区仅监听本机。未调用任何社交平台，不自动发布。模板草案不是模型生成的内容。</footer></main><script src="/app.js"></script></body></html>

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {WorkspaceError} from './workspace.mjs';
-import {distributionStatus} from './registration.mjs';
+import {distributionStatus,readReviewed,registered} from './registration.mjs';
 const routes={
  douyin:{hosts:['www.douyin.com','douyin.com'],host:'www.douyin.com',path:/^\/video\/\d{8,30}\/?$/},
  xhs:{hosts:['www.xiaohongshu.com','xiaohongshu.com'],host:'www.xiaohongshu.com',path:/^\/explore\/[a-fA-F0-9]{24}\/?$/},
@@ -200,5 +200,36 @@ export function saveManualMetrics(file,projectRoot,dbfile,input,now=Date.now()){
    db.prepare('INSERT INTO manual_observations VALUES (?,?,?,?,?,?)').run(id,hash,platform,receipt.revision,sampledAt,JSON.stringify(observation));
    db.exec('COMMIT');return {created:true,observation};
   }catch(e){db.exec('ROLLBACK');throw e}
+ }finally{db.close()}
+}
+
+export function compareManualMetrics(file,projectRoot,dbfile,input,now=Date.now()){
+ const {before,after,platform,days}=input??{};
+ if(typeof before!=='string'||typeof after!=='string'||before===after||!Object.hasOwn(routes,platform)||![1,3,7].includes(days))throw new WorkspaceError(400,'Use two distinct registered works, one platform and D1/D3/D7');
+ const refs=[before,after].map(id=>{
+  const review=readReviewed(projectRoot,id);
+  if(!review||!registered(dbfile,id,review))throw new WorkspaceError(409,'Both works must have an exact registered review');
+  return {id,hash:review.receipt.reviewHash};
+ });
+ const empty=(r,state)=>({id:r.id,state,observation:null});
+ const result=(a,b,duplicate=false)=>{
+  const comparable=!!a.observation&&!!b.observation&&!duplicate;
+  const ar=a.observation?.interactionRate,br=b.observation?.interactionRate;
+  const delta=comparable?{views:b.observation.metrics.views-a.observation.metrics.views,interactionRatePoints:ar!=null&&br!=null?Math.round((br-ar)*100)/100:null}:null;
+  return {source:'user_reported',platform,days,before:a,after:b,comparable,reason:duplicate?'same_post':comparable?null:'missing_window',delta};
+ };
+ if(!fs.existsSync(file))return result(...refs.map(r=>empty(r,'missing_link')));
+ const db=new DatabaseSync(file,{readOnly:true});
+ try{
+  db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000; BEGIN;');
+  const receipts=refs.map(r=>readRows(db,r.id,r.hash).find(v=>v.platform===platform));
+  const rows=refs.map((r,i)=>{
+   const receipt=receipts[i];if(!receipt)return empty(r,'missing_link');
+   const publication=knownPublication(db,r.id,r.hash,platform,receipt.revision);
+   if(!publication)return empty(r,'uninitialized');
+   const w=reviewMilestones(db,r.id,r.hash,platform,receipt.revision,publication,now).windows.find(v=>v.days===days);
+   return {id:r.id,state:w.state,observation:w.observation};
+  });
+  return result(...rows,Boolean(receipts[0]&&receipts[1]&&receipts[0].url===receipts[1].url));
  }finally{db.close()}
 }

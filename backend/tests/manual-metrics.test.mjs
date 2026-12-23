@@ -100,6 +100,33 @@ test('manual observations are immutable, receipt-version scoped and never change
   assert.equal(legacy.total,1);assert.equal(legacy.milestones.windows[0].state,'recorded');
   assert.equal((await call('/api/workspace/publication-time',{...publication,expectedRevision:2})).created,false);
   await call('/api/workspace/publication-time',{...publication,expectedRevision:2,publishedAt:'2026-12-01T05:00:00Z'},409);
+  // Compare only the current receipt versions on one platform at the same milestone.
+  const id2='metric-peer',dir2=path.join(cfg.rootPath,id2);fs.mkdirSync(dir2,{recursive:true});makeMedia(dir2,assets);
+  const brief2={...brief,id:id2,topic:'Synthetic peer'},data2={...data,brief:brief2,draft:templateDraft(brief2)};
+  const p2=await call('/api/preview',data2);
+  await call('/api/export',{...data2,hash:p2.hash,mediaHash:p2.media.hash,confirm:true},201);
+  await call('/api/register',{id:id2,hash:p2.hash,confirm:true});
+  const ref2={id:id2,hash:p2.hash,platform:'douyin'};
+  await call('/api/workspace/receipt',{...ref2,url:'https://www.douyin.com/video/222222222',confirm:true},201);
+  const compare={before:id,after:id2,platform:'douyin',days:1};
+  const noPeer=await call('/api/workspace/manual-compare',compare);
+  assert.equal(noPeer.source,'user_reported');assert.equal(noPeer.comparable,false);assert.equal(noPeer.after.state,'uninitialized');assert.equal(noPeer.delta,null);
+  await call('/api/workspace/metrics',{...base,...ref2,sampledAt:'2026-12-02T06:00:00Z',metrics:{views:1500,likes:30,comments:5,favorites:5,shares:0}},201);
+  const comparison=await call('/api/workspace/manual-compare',compare);
+  assert.equal(comparison.comparable,true);assert.equal(comparison.before.observation.receiptRevision,2);
+  assert.equal(comparison.before.observation.ageHours,24);assert.equal(comparison.after.observation.ageHours,26);
+  assert.deepEqual(comparison.delta,{views:300,interactionRatePoints:null});assert.equal(comparison.before.observation.metrics.favorites,null);
+  assert.equal((await call('/api/workspace/manual-compare',{...compare,days:3})).comparable,false);
+  await call('/api/workspace/manual-compare',{...compare,after:id},400);
+  await call('/api/workspace/manual-compare',{...compare,platform:'invalid'},400);
+  await call('/api/workspace/manual-compare',{...compare,after:'not-registered'},409);
+  await call('/api/workspace/manual-compare',compare,403,{'x-lab-token':''});
+  assert.ok(!JSON.stringify(comparison).includes('987654321'));
+  await call('/api/workspace/receipt',{...ref2,url:'https://www.douyin.com/video/987654321',confirm:true,correction:{expectedUrl:'https://www.douyin.com/video/222222222',expectedRevision:1,reason:'incorrect_link'}});
+  await call('/api/workspace/metrics',{...base,...ref2,expectedRevision:2},201);
+  const duplicate=await call('/api/workspace/manual-compare',compare);
+  assert.equal(duplicate.comparable,false);assert.equal(duplicate.reason,'same_post');assert.equal(duplicate.delta,null);
+
   const state=await call('/api/workspace/distribution',{id,hash:p.hash});assert.ok(state.tasks.every(t=>t.state==='planned'));
   const db=new DatabaseSync(path.join(runtime,'hub.db'),{readOnly:true});try{assert.equal(db.prepare('SELECT count(*) AS n FROM samples').get().n,0)}finally{db.close()}
  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));if(path.dirname(path.resolve(runtime))===path.resolve(tmpdir())&&path.basename(runtime).startsWith('xuan-metrics-'))fs.rmSync(runtime,{recursive:true,force:true});}
