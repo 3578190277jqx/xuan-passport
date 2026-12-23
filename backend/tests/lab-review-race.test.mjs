@@ -7,18 +7,18 @@ import vm from 'node:vm';
 // A minimal DOM substitutes only the event and button APIs used by these handlers.
 const script=fs.readFileSync(new URL('../../studio/lab/app.js',import.meta.url),'utf8');
 function setup(){
- const elements=new Map(),pending=[],downloads=[],blobs=new Map();
+ const elements=new Map(),pending=[],downloads=[],blobs=new Map(),calls=[];
  class Element {
   constructor(){this.value='';this.disabled=false;this.checked=false;this._textContent='';this.listeners={};this.children=[];this.isConnected=true;this.classList={toggle(){}};}
   set textContent(v){this._textContent=v;this.children=[];} get textContent(){return this._textContent;}
   addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}
   fire(type){return Promise.all((this.listeners[type]??[]).map(fn=>fn({target:this})))}
-  replaceChildren(...children){this.children=children;} append(...children){this.children.push(...children);} setAttribute(){} checkValidity(){return true} remove(){} click(){if(this.download)downloads.push({filename:this.download,blob:blobs.get(this.href)})}
+  replaceChildren(...children){this.children=children;} append(...children){this.children.push(...children);} setAttribute(){} scrollIntoView(){} checkValidity(){return true} remove(){} click(){if(this.download)downloads.push({filename:this.download,blob:blobs.get(this.href)})}
  }
  const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id)};
  const ctx=vm.createContext({document:{getElementById:el,querySelector:s=>s.startsWith('meta')?{content:s.includes('demo')?'false':'synthetic'}:el('main'),createElement:()=>new Element(),body:new Element()},Blob,URL:{createObjectURL:b=>{const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:u=>blobs.delete(u)},setTimeout:fn=>fn(),register:el('register'),queueMicrotask,MutationObserver:class{observe(){}},Option:class{},fetch:async(route,init)=>{
-  const body=JSON.parse(init.body);
-  if(['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true)=>resolve({ok,json:async()=>data})}));
+  const body=JSON.parse(init.body);calls.push(route);
+  if(['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/workspace/metrics'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true)=>resolve({ok,json:async()=>data})}));
   const data=route==='/api/experiments/list'?{cards:[]}:route==='/api/workspace/list'?{projects:[]}:{source:'live',summary:{},calendar:[],rows:[]};
   return {ok:true,json:async()=>data};
  }});
@@ -33,7 +33,7 @@ function setup(){
   assert.equal(el('export').disabled,false);
  }
  async function edit(value){el('video').value=value;await el('video').fire('input')}
- return {el,approve,edit,request,downloads,ctx};
+ return {el,approve,edit,request,downloads,ctx,calls};
 }
 test('a delayed export success cannot clear a newer completed review',async()=>{
  const h=setup();await h.approve('old-review');
@@ -136,4 +136,43 @@ test('reopening a saved reviewed work binds observation controls to its current 
  const req=h.request('/api/workspace/metrics-list');assert.deepEqual(req.body,{id:'synthetic',hash:'reopened',platform:'douyin'});
  req.resolve({currentRevision:1,entries:[],priorCount:0,total:0});await loading;
  assert.ok(flatten(panel).some(e=>e.textContent.includes('0 条观察')),JSON.stringify(flatten(panel).map(e=>e.textContent)));
+});
+
+test('operations board lets a user select actual current manual review windows without typing IDs or comparing across platforms',async()=>{
+ const h=setup();await new Promise(setImmediate);
+ const board={source:'live',summary:{},calendar:[],rows:[
+  {id:'a',topic:'A',stage:'registered',media:{state:'unchecked'},flags:[],tasks:[{platform:'douyin',state:'planned'}],manualReviews:[{platform:'douyin',publishedAt:'2026-12-20T00:00:00Z',windows:[{days:1,state:'recorded'}]}]},
+  {id:'b',topic:'B',stage:'registered',media:{state:'unchecked'},flags:[],tasks:[{platform:'douyin',state:'planned'},{platform:'xhs',state:'planned'}],manualReviews:[{platform:'douyin',publishedAt:'2026-12-20T00:00:00Z',windows:[{days:1,state:'recorded'}]},{platform:'xhs',publishedAt:'2026-12-20T00:00:00Z',windows:[{days:1,state:'recorded'}]}]},
+  {id:'c',topic:'C',stage:'registered',media:{state:'unchecked'},flags:[],tasks:[{platform:'douyin',state:'planned'}],manualReviews:[{platform:'douyin',publishedAt:null,windows:[]}]}
+ ]};
+ h.el('opsFilter').value='all';h.el('manualPlatform').value='douyin';h.el('manualDays').value='1';
+ vm.runInContext('operations='+JSON.stringify(board)+';drawOperations()',h.ctx);
+ const flatten=e=>[e,...e.children.flatMap(flatten)],lanes=flatten(h.el('opsRows')).filter(e=>e.className==='manual-review-lane');
+ const buttons=lane=>flatten(lane).filter(e=>e.className==='manual-compare-select');
+ assert.equal(lanes.length,4);assert.equal(buttons(lanes[0]).length,2);assert.equal(buttons(lanes[3]).length,0);
+ await buttons(lanes[0])[0].fire('click');await buttons(lanes[1])[1].fire('click');
+ assert.equal(h.el('manualBefore').value,'a');assert.equal(h.el('manualAfter').value,'b');assert.equal(h.el('manualPlatform').value,'douyin');
+ const comparison=h.el('manualCompare').fire('click'),request=h.request('/api/workspace/manual-compare');assert.deepEqual(request.body,{before:'a',after:'b',platform:'douyin',days:1});
+ await buttons(lanes[2])[1].fire('click');
+ assert.equal(h.el('manualPlatform').value,'xhs');assert.equal(h.el('manualBefore').value,'');assert.equal(h.el('manualAfter').value,'b');
+ const selected=h.el('manualComparison').textContent;
+ request.resolve({source:'user_reported',platform:'douyin',days:1,before:{id:'a',state:'recorded'},after:{id:'b',state:'recorded'},comparable:false});await comparison;
+ assert.equal(h.el('manualComparison').textContent,selected);assert.equal(h.el('manualComparison').children.length,0);
+ vm.runInContext('operations.source="demo";drawOperations()',h.ctx);
+ assert.equal(flatten(h.el('opsRows')).filter(e=>e.className==='manual-compare-select').length,0);
+});
+
+test('saving an actual publication time refreshes operations review windows automatically',async()=>{
+ const h=setup();await new Promise(setImmediate);
+ const done=vm.runInContext("reconcileDistribution({brief:{id:'synthetic'},hash:'reopened'})",h.ctx);
+ h.request('/api/workspace/distribution').resolve({status:'registered',mediaVerified:true,tasks:[{platform:'douyin',state:'planned'}],manualReceipts:[{platform:'douyin',url:'https://www.douyin.com/video/123456789',recordedAt:'2026-12-01T00:00:00Z',revision:1}]});
+ await done;
+ const flatten=e=>[e,...e.children.flatMap(flatten)],panel=flatten(h.el('distributionTasks')).find(e=>e.className==='manual-metrics');
+ panel.open=true;const load=panel.fire('toggle');h.request('/api/workspace/metrics-list').resolve({currentRevision:1,entries:[],priorCount:0,total:0,milestones:null});await load;
+ const pub=flatten(panel).find(e=>e.type==='datetime-local'),check=flatten(panel).find(e=>e.type==='checkbox'),save=flatten(panel).find(e=>e.className==='manual-publication-save');
+ pub.value='2026-12-20T10:00';await pub.fire('input');check.checked=true;await check.fire('change');assert.equal(save.disabled,false);
+ const before=h.calls.filter(r=>r==='/api/operations/board').length;
+ const saving=save.fire('click');h.request('/api/workspace/publication-time').resolve({created:true,publishedAt:'2026-12-20T02:00:00.000Z'});await new Promise(setImmediate);
+ h.request('/api/workspace/metrics-list').resolve({currentRevision:1,entries:[],priorCount:0,total:0,milestones:{source:'user_reported',publishedAt:'2026-12-20T02:00:00.000Z',windows:[]}});await saving;
+ assert.ok(h.calls.filter(r=>r==='/api/operations/board').length>before);
 });

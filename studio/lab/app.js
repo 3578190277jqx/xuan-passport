@@ -288,6 +288,7 @@ function drawManualMetrics(card,task,existing){
    const toUtc=v=>new Date(v+':00+08:00').toISOString();
    const metrics=Object.fromEntries(Object.keys(labels).map(k=>[k,fields[k].value===''?null:Number(fields[k].value)]));
    const result=await api('/api/workspace/metrics',{...ref,platform:task.platform,expectedRevision:existing.revision,publishedAt:lockedPublishedAt??toUtc(fields.publishedAt.value),sampledAt:toUtc(fields.sampledAt.value),metrics,confirm:true});
+   if(result.created)refreshOperations();
    if(!live())return;
    check.checked=false;notice.textContent=result.created?'人工记录已保存（未核验平台）':'该观察已存在，未重复保存。';
    await load();
@@ -300,6 +301,7 @@ function drawManualMetrics(card,task,existing){
   try{
    const publishedAt=new Date(fields.publishedAt.value+':00+08:00').toISOString();
    const result=await api('/api/workspace/publication-time',{...ref,platform:task.platform,expectedRevision:existing.revision,publishedAt,confirm:true});
+   if(result.created)refreshOperations();
    if(!live())return;
    check.checked=false;notice.textContent=result.created?'发布时间已保存，复盘窗口已开启；无需填写虚构的指标。':'发布时间已存在，未重复保存。';
    await load();
@@ -508,6 +510,14 @@ function drawOperations(){
    const lane=node('div',undefined,'manual-review-lane');lane.append(node('p',(names[m.platform]||m.platform)+' · 人工复盘（本人记录，未验证）','note'));
    if(!m.publishedAt)lane.append(node('span','待录实际发布时间','chip'));
    else for(const w of m.windows){const when=new Date(w.windowEnd).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});lane.append(node('span','D'+w.days+' · '+manualReviewLabels[w.state]+(w.state==='open'?' · 截至 '+when:''),w.state==='open'?'ops-alert':'chip'))}
+   if(b.source==='live'&&!demo)for(const w of m.windows.filter(w=>w.state==='recorded')){
+    const actions=node('div',undefined,'ops-tags');
+    for(const [field,label] of [['manualBefore','作为基准'],['manualAfter','作为对照']]){
+     const button=node('button','D'+w.days+' '+label,'manual-compare-select');button.type='button';
+     button.addEventListener('click',()=>selectManualComparison(r.id,m.platform,w.days,field));actions.append(button);
+    }
+    lane.append(actions);
+   }
    el.append(lane);
   }
   if(r.review)el.append(node('p','实验复盘：'+(opsReview[r.review.state]||'待核')+(r.review.dueAt?' · '+new Date(r.review.dueAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}):''),'note'));
@@ -583,7 +593,17 @@ clearAssetCatalog();
 
 let manualCompareSeq=0;
 const manualCompareFields=['manualBefore','manualAfter','manualPlatform','manualDays'];
-for(const key of manualCompareFields)$(key).addEventListener('input',()=>{manualCompareSeq++;$('manualComparison').textContent='条件已更改，请重新对比。';$('manualCompare').disabled=demo;});
+function invalidateManualComparison(){manualCompareSeq++;$('manualComparison').textContent='条件已更改，请重新对比。';$('manualCompare').disabled=demo;}
+function selectManualComparison(id,platform,days,field){
+ if(demo||operations?.source!=='live')return;
+ const other=field==='manualBefore'?'manualAfter':'manualBefore';
+ if($('manualPlatform').value!==platform||Number($('manualDays').value)!==days||$(other).value.trim()===id)$(other).value='';
+ $('manualPlatform').value=platform;$('manualDays').value=String(days);$(field).value=id;
+ invalidateManualComparison();
+ $('manualComparison').textContent='已选择 '+id+' · '+(names[platform]||platform)+' D'+days+'，选择另一作品后手动对比。';
+ $('manualComparison').scrollIntoView({behavior:'smooth',block:'center'});
+}
+for(const key of manualCompareFields)$(key).addEventListener('input',invalidateManualComparison);
 $('manualCompare').disabled=demo;
 $('manualCompare').addEventListener('click',async()=>{
  const seq=++manualCompareSeq,out=$('manualComparison');out.textContent='正在核对人工记录……';$('manualCompare').disabled=true;
