@@ -75,6 +75,27 @@ test('media preflight rejects fake and wrong-ratio assets, then detects changed 
   await call('/api/workspace/receipt',{...receipt,url:'https://www.douyin.com/video/2222222222222222222'},409);
   const withReceipt=await call('/api/workspace/distribution',{id:brief.id,hash:p.hash});
   assert.deepEqual(withReceipt.manualReceipts,[saved.receipt]);assert.ok(withReceipt.tasks.every(t=>t.state==='planned'));
+  // A v1 database from the previous release has no correction history table.
+  const oldDb=new DatabaseSync(path.join(runtime,'lab-manual-receipts.db'));try{oldDb.exec('DROP TABLE manual_receipt_corrections')}finally{oldDb.close()}
+  assert.equal((await call('/api/workspace/distribution',{id:brief.id,hash:p.hash})).manualReceipts[0].revision,1);
+  assert.equal(saved.receipt.revision,1);
+  const newUrl='https://www.douyin.com/video/2222222222222222222';
+  const change={...receipt,url:newUrl,correction:{expectedUrl:saved.receipt.url,expectedRevision:1,reason:'incorrect_link'}};
+  await call('/api/workspace/receipt',{...change,confirm:false},400);
+  await call('/api/workspace/receipt',{...change,correction:{...change.correction,reason:'unknown'}},400);
+  await call('/api/workspace/receipt',{...change,correction:{...change.correction,expectedRevision:2}},409);
+  const corrected=await call('/api/workspace/receipt',change);
+  assert.equal(corrected.receipt.url,newUrl);assert.equal(corrected.receipt.revision,2);assert.equal(corrected.corrected,true);
+  await call('/api/workspace/receipt',change,409);
+  const revert=await call('/api/workspace/receipt',{...receipt,correction:{expectedUrl:newUrl,expectedRevision:2,reason:'incorrect_link'}});
+  assert.equal(revert.receipt.revision,3);
+  await call('/api/workspace/receipt',change,409); // ABA must not allow a stale correction
+  const correctedState=await call('/api/workspace/distribution',{id:brief.id,hash:p.hash});
+  assert.deepEqual(correctedState.manualReceipts,[revert.receipt]);assert.ok(correctedState.tasks.every(t=>t.state==='planned'));
+  const auditDb=new DatabaseSync(path.join(runtime,'lab-manual-receipts.db'),{readOnly:true});try{
+   const history=auditDb.prepare('SELECT revision,old_url,new_url,reason FROM manual_receipt_corrections ORDER BY revision').all();
+   assert.deepEqual(history.map(r=>({...r})),[{revision:2,old_url:saved.receipt.url,new_url:newUrl,reason:'incorrect_link'},{revision:3,old_url:newUrl,new_url:saved.receipt.url,reason:'incorrect_link'}]);
+  }finally{auditDb.close()}
   fs.appendFileSync(cover,'changed');
   await call('/api/workspace/receipt',{...receipt,platform:'xhs',url:'https://www.xiaohongshu.com/explore/0123456789abcdef01234567'},409);
   fs.writeFileSync(cover,valid);

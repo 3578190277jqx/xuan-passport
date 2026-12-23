@@ -18,7 +18,9 @@ function cleanLink(platform,value){
 }
 function readRows(db,id,hash){
  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_receipts'").get())return [];
- return db.prepare('SELECT platform,url,recorded_at AS recordedAt FROM manual_receipts WHERE project_id=? AND review_hash=? ORDER BY platform').all(id,hash).map(r=>({...r,source:'user_reported'}));
+ const hasAudit=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_receipt_corrections'").get();
+ const revision=hasAudit?'COALESCE((SELECT MAX(c.revision) FROM manual_receipt_corrections c WHERE c.project_id=r.project_id AND c.review_hash=r.review_hash AND c.platform=r.platform),1)':'1';
+ return db.prepare('SELECT platform,url,recorded_at AS recordedAt,'+revision+' AS revision FROM manual_receipts r WHERE project_id=? AND review_hash=? ORDER BY platform').all(id,hash).map(r=>({...r,source:'user_reported'}));
 }
 export function readManualReceipts(file,id,hash){
  if(!fs.existsSync(file))return [];
@@ -26,7 +28,9 @@ export function readManualReceipts(file,id,hash){
 }
 export function saveManualReceipt(file,projectRoot,dbfile,input,now=Date.now()){
  if(input?.confirm!==true)throw new WorkspaceError(400,'Explicit user confirmation required');
- const {id,hash,platform}=input,url=cleanLink(platform,input.url);
+ const {id,hash,platform,correction}=input,url=cleanLink(platform,input.url);
+ const correcting=Object.hasOwn(input,'correction');
+ if(correcting&&(!correction||typeof correction.expectedUrl!=='string'||!Number.isSafeInteger(correction.expectedRevision)||correction.expectedRevision<1||!['incorrect_link','replaced_post'].includes(correction.reason)))throw new WorkspaceError(400,'Correction needs current link, revision and reason');
  if(typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash))throw new WorkspaceError(400,'Invalid review hash');
  const status=distributionStatus(projectRoot,dbfile,id,hash);
  if(status.status!=='registered'||!status.mediaVerified)throw new WorkspaceError(409,'Register and verify the exact reviewed media before recording a link');
@@ -34,15 +38,23 @@ export function saveManualReceipt(file,projectRoot,dbfile,input,now=Date.now()){
  fs.mkdirSync(path.dirname(file),{recursive:true});
  const db=new DatabaseSync(file);
  try{
-  db.exec('PRAGMA busy_timeout=4000; CREATE TABLE IF NOT EXISTS manual_receipts (project_id TEXT NOT NULL, review_hash TEXT NOT NULL, platform TEXT NOT NULL, url TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY(project_id,review_hash,platform)); BEGIN IMMEDIATE;');
+  db.exec('PRAGMA busy_timeout=4000; CREATE TABLE IF NOT EXISTS manual_receipts (project_id TEXT NOT NULL, review_hash TEXT NOT NULL, platform TEXT NOT NULL, url TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY(project_id,review_hash,platform)); CREATE TABLE IF NOT EXISTS manual_receipt_corrections (project_id TEXT NOT NULL, review_hash TEXT NOT NULL, platform TEXT NOT NULL, revision INTEGER NOT NULL, old_url TEXT NOT NULL, new_url TEXT NOT NULL, reason TEXT NOT NULL, corrected_at TEXT NOT NULL, PRIMARY KEY(project_id,review_hash,platform,revision)); BEGIN IMMEDIATE;');
   try{
    const row=readRows(db,id,hash).find(r=>r.platform===platform);
+   if(correcting){
+    if(!row||row.url!==correction.expectedUrl||row.revision!==correction.expectedRevision)throw new WorkspaceError(409,'Link changed; reload the recorded version before correcting');
+    if(row.url===url){db.exec('COMMIT');return {receipt:row,created:false,corrected:false}}
+    const revision=row.revision+1;
+    db.prepare('INSERT INTO manual_receipt_corrections VALUES (?,?,?,?,?,?,?,?)').run(id,hash,platform,revision,row.url,url,correction.reason,recordedAt);
+    db.prepare('UPDATE manual_receipts SET url=?,recorded_at=? WHERE project_id=? AND review_hash=? AND platform=?').run(url,recordedAt,id,hash,platform);
+    db.exec('COMMIT');return {receipt:{platform,url,recordedAt,revision,source:'user_reported'},created:false,corrected:true};
+   }
    if(row){
     if(row.url!==url)throw new WorkspaceError(409,'A different link is already recorded; no overwrite');
     db.exec('COMMIT');return {receipt:row,created:false};
    }
    db.prepare('INSERT INTO manual_receipts VALUES (?,?,?,?,?)').run(id,hash,platform,url,recordedAt);
-   db.exec('COMMIT');return {receipt:{platform,url,recordedAt,source:'user_reported'},created:true};
+   db.exec('COMMIT');return {receipt:{platform,url,recordedAt,revision:1,source:'user_reported'},created:true};
   }catch(e){db.exec('ROLLBACK');throw e}
  }finally{db.close()}
 }

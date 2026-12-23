@@ -235,6 +235,29 @@ function drawManualReceipts(root,d){
   const existing=(d.manualReceipts||[]).find(r=>r.platform===task.platform);
   if(existing){
    const label=node('label','本人已记录（未核验）','inputlabel'),input=node('textarea');input.readOnly=true;input.rows=2;input.value=existing.url;label.append(input);card.append(label,node('p',new Date(existing.recordedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' (UTC+8)','note'));
+   card.append(node('p','记录版本 v'+existing.revision+' · 更正不等于重新发布','note'));
+   if(d.mediaVerified){
+    const panel=node('details',undefined,'receipt-correction');panel.append(node('summary','更正误填链接'));
+    const field=node('label','正确的公开作品链接','inputlabel'),url=node('input',undefined,'receipt-correction-url');url.type='url';url.placeholder='https://...';field.append(url);
+    const reasonLabel=node('label','更正原因','inputlabel'),reason=node('select',undefined,'receipt-correction-reason');
+    for(const [value,label] of [['','请选择原因'],['incorrect_link','此前填错链接'],['replaced_post','本人重新发布作品']]){const option=node('option',label);option.value=value;reason.append(option)}
+    reasonLabel.append(reason);
+    const consent=node('label','我确认此更正对应同一已审核作品；仅修改本地报告记录','inputlabel'),check=node('input',undefined,'receipt-correction-confirm');check.type='checkbox';consent.append(check);
+    const save=node('button','保存更正','receipt-correction-save');save.type='button';save.disabled=true;
+    let busy=false;const update=()=>{save.disabled=busy||!(url.value.trim()&&url.value.trim()!==existing.url&&reason.value&&check.checked)};
+    url.addEventListener('input',update);reason.addEventListener('change',update);check.addEventListener('change',update);
+    const ref=distributionRef;
+    save.addEventListener('click',async()=>{
+     if(save.disabled||demo||ref!==distributionRef)return;
+     busy=true;update();
+     try{
+      const r=await api('/api/workspace/receipt',{...ref,platform:task.platform,url:url.value,confirm:true,correction:{expectedUrl:existing.url,expectedRevision:existing.revision,reason:reason.value}});refreshOperations();
+      if(ref!==distributionRef)return;
+      await refreshDistribution();if(ref===distributionRef)status('exportstatus',r.corrected?'更正已保存，历史版本保留；未核验发布状态。':'链接未变化。');
+     }catch(e){if(ref===distributionRef){status('exportstatus',e.message,true);busy=false;update();}}
+    });
+    panel.append(field,reasonLabel,consent,save);card.append(panel);
+   }
   }else if(d.mediaVerified){
    const label=node('label','公开作品链接','inputlabel'),url=node('input',undefined,'manual-receipt-url');url.type='url';url.placeholder='https://...';url.setAttribute('aria-label',(names[task.platform]||task.platform)+' 公开作品链接');label.append(url);
    const consent=node('label','我已手动发布该作品，并确认链接对应当前审核版本','inputlabel'),check=node('input',undefined,'manual-receipt-confirm');check.type='checkbox';consent.append(check);
