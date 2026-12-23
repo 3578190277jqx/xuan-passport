@@ -117,9 +117,31 @@ function csvCell(value){
  if(/^[\s\u0000-\u001f]*[=+@-]/u.test(s.normalize('NFKC'))||/^[\t\r\n]/u.test(s))s="'"+s;
  return '"'+s.replaceAll('"','""')+'"';
 }
+// One row per actionable issue, including work outside the calendar date range.
+function actionExport(b){
+ const data=[];
+ const add=(r,kind,platform='',deadline='',detail='',priority='normal')=>data.push([b.source,b.checkedAt,r.id,r.topic,r.stage,priority,kind,platform,r.schedule??'',deadline,detail]);
+ for(const r of b.rows){
+  for(const flag of r.flags){
+   if(flag==='platform')continue;
+   add(r,flag,'',flag==='review'?r.review?.dueAt??'':flag==='overdue'?r.schedule??'':'',flag==='media'?r.media.state:flag==='review'?r.review?.state??'':'',['integrity','version_conflict','overdue','media','review'].includes(flag)?'high':'normal');
+  }
+  for(const t of r.tasks)if(attentionStates.has(t.state))add(r,'platform',t.platform,'',t.state,'high');
+  for(const platform of r.manualReceiptProgress?.missing??[])add(r,'receipt-missing',platform,'','record_link_only_after_actual_publication');
+  for(const m of r.manualReviews??[]){
+   if(!m.publishedAt)add(r,'manual-setup',m.platform,'','publication_time_not_recorded');
+   for(const w of m.windows)if(w.state==='open'||w.state==='missed')add(r,'manual-'+w.state,m.platform,w.windowEnd,'D'+w.days,w.state==='open'?'high':'review');
+  }
+ }
+ const priority={high:0,review:1,normal:2};data.sort((a,z)=>priority[a[5]]-priority[z[5]]||(a[9]||'9999').localeCompare(z[9]||'9999')||a[2].localeCompare(z[2])||a[6].localeCompare(z[6])||a[7].localeCompare(z[7]));
+ const header=['数据来源','核对时间 UTC','作品ID','作品名','阶段','优先级','待办类型','平台','计划时间 UTC','截止时间 UTC','说明'];
+ return {scope:'actions',source:b.source,count:data.length,filename:'xuan-actions-'+b.source+'-'+b.today+'.csv',csv:'\uFEFF'+[header,...data].map(row=>row.map(csvCell).join(',')).join('\r\n')+'\r\n'};
+}
 export function calendarExport(files,input,now=Date.now(),demoOnly=false){
+ const scope=input?.scope??'calendar';if(!['calendar','actions'].includes(scope))throw new WorkspaceError(400,'Unknown export scope');
  const b=operationsBoard(files,input,now,demoOnly);
  if(b.unavailableSources.length)throw new WorkspaceError(409,'Some data sources are unavailable; refresh before exporting');
+ if(scope==='actions')return actionExport(b);
  const header=['数据来源','检查时间 UTC','作品ID','作品名称','计划时间（北京时间）','阶段','抖音状态','小红书状态','B站状态','素材状态','风险标记','人工链接登记数（未验证）','人工链接待登记数','复盘状态'];
  const stages={draft:'草稿',exported:'待登记',registered:'已登记',invalid:'异常'};
  const taskState=(r,p)=>r.tasks.find(t=>t.platform===p)?.state??'未登记';

@@ -31,6 +31,11 @@ test('board aggregates latest drafts and reviewed exports without creating datab
   assert.equal(exported.count,1);assert.equal(exported.source,'live');
   assert.equal(exported.filename,'xuan-calendar-live-2027-01-02-7d.csv');
   assert.ok(exported.csv.startsWith('\uFEFF'));assert.ok(exported.csv.includes('scheduled-post'));assert.ok(!exported.csv.includes('overdue-post'));assert.ok(!exported.csv.includes(dir));assert.ok(exported.csv.includes("\"'=1+1, \"\"Synthetic\"\"\""));
+  const actionExport=await call('/api/operations/export',{days:7,scope:'actions'});
+  assert.equal(actionExport.scope,'actions');assert.equal(actionExport.source,'live');
+  assert.ok(actionExport.filename.includes('actions'));assert.ok(actionExport.csv.includes('overdue-post'));assert.ok(actionExport.csv.includes('scheduled-post'));
+  assert.ok(actionExport.csv.includes('overdue'));assert.ok(actionExport.csv.includes('draft'));assert.ok(actionExport.csv.includes("\"'=1+1, \"\"Synthetic\"\"\""));assert.ok(!actionExport.csv.includes(dir));
+  await call('/api/operations/export',{days:7,scope:'bad'},400);
   const denied=await fetch(root+'/api/operations/export',{method:'POST',headers:{Origin:root,'Content-Type':'application/json'},body:JSON.stringify({days:7})});assert.equal(denied.status,403);assert.equal(b.rows.find(r=>r.id===old.id).overdue,true);
   assert.equal(b.rows.find(r=>r.id===old.id).media.state,'missing');assert.equal(b.rows.find(r=>r.id===brief.id).day,'2027-01-02');
   const project=path.join(config.rootPath,brief.id);fs.mkdirSync(project,{recursive:true});makeMedia(project,assets);fs.writeFileSync(path.join(dir,'config.json'),JSON.stringify(config));
@@ -41,6 +46,13 @@ test('board aggregates latest drafts and reviewed exports without creating datab
   b=await board();assert.deepEqual(b.rows.find(r=>r.id===brief.id).manualReceiptProgress,{recorded:[],missing:['bilibili','douyin','xhs']});
   await call('/api/workspace/receipt',{id:brief.id,hash:p.hash,platform:'bilibili',url:'https://www.bilibili.com/video/BV1xx411c7mD?synthetic=1',confirm:true},201);
   b=await board();assert.deepEqual(b.rows.find(r=>r.id===brief.id).manualReceiptProgress,{recorded:['bilibili'],missing:['douyin','xhs']});assert.equal(b.summary.manualReceiptMissing,2);assert.equal(b.summary.manualReceiptRecorded,1);assert.ok(!JSON.stringify(b).includes('BV1xx411c7mD'));assert.ok(b.rows.find(r=>r.id===brief.id).tasks.every(t=>t.state!=='published'));
+  const actions=await call('/api/operations/export',{days:7,scope:'actions'});
+  assert.ok(actions.csv.includes('manual-setup'));assert.ok(actions.csv.includes('receipt-missing'));
+  assert.ok(!actions.csv.includes('BV1xx411c7mD'));assert.ok(!actions.csv.includes('https://'));
+  await call('/api/workspace/publication-time',{id:brief.id,hash:p.hash,platform:'bilibili',expectedRevision:1,publishedAt:'2026-12-31T16:00:00Z',confirm:true},201);
+  const windowActions=await call('/api/operations/export',{days:7,scope:'actions'});
+  assert.ok(windowActions.csv.includes('manual-open'));assert.ok(windowActions.csv.includes('2027-01-01T19:00:00.000Z'));assert.ok(!windowActions.csv.includes('https://'));
+
   const receipts=new DatabaseSync(receiptFile);try{receipts.prepare('INSERT INTO manual_receipts VALUES (?,?,?,?,?)').run(brief.id,'f'.repeat(64),'douyin','https://www.douyin.com/video/12345678','2027-01-01');}finally{receipts.close()}
   const db=new DatabaseSync(dbfile);try{
    db.prepare("UPDATE tasks SET state='failed' WHERE episode_id=? AND platform='douyin'").run(brief.id);
@@ -65,7 +77,7 @@ test('board aggregates latest drafts and reviewed exports without creating datab
   assert.ok(!JSON.stringify(summary).includes('Synthetic'));
   assert.ok(!JSON.stringify(b).includes(dir));
   fs.writeFileSync(receiptFile,'corrupt');b=await board();assert.ok(b.unavailableSources.includes('manual_receipts'));assert.equal(b.summary.manualReceiptMissing,null);assert.equal(b.summary.manualReviewOpen,null);assert.equal(b.summary.manualReviewMissed,null);assert.equal(b.summary.manualReviewUninitialized,null);assert.equal(b.rows.find(r=>r.id===brief.id).manualReviews,null);assert.equal(b.rows.find(r=>r.id===brief.id).manualReceiptProgress,null);assert.equal(b.rows.find(r=>r.id===brief.id).stage,'registered');
-  await call('/api/operations/export',{days:7},409);
+  await call('/api/operations/export',{days:7},409);await call('/api/operations/export',{days:7,scope:'actions'},409);
  }finally{await new Promise(r=>server.close(r));fs.rmSync(dir,{recursive:true,force:true});}
 });
 test('demo board is synthetic and never exposes or creates local records',async()=>{

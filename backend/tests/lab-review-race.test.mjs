@@ -18,7 +18,7 @@ function setup(){
  const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id)};
  const ctx=vm.createContext({document:{getElementById:el,querySelector:s=>s.startsWith('meta')?{content:s.includes('demo')?'false':'synthetic'}:el('main'),createElement:()=>new Element(),body:new Element()},Blob,URL:{createObjectURL:b=>{const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:u=>blobs.delete(u)},setTimeout:fn=>fn(),register:el('register'),queueMicrotask,MutationObserver:class{observe(){}},Option:class{},fetch:async(route,init)=>{
   const body=JSON.parse(init.body);calls.push(route);
-  if(['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/workspace/metrics'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true)=>resolve({ok,json:async()=>data})}));
+  if(['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/workspace/metrics','/api/operations/export'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true)=>resolve({ok,json:async()=>data})}));
   const data=route==='/api/experiments/list'?{cards:[]}:route==='/api/workspace/list'?{projects:[]}:{source:'live',summary:{},calendar:[],rows:[]};
   return {ok:true,json:async()=>data};
  }});
@@ -175,4 +175,17 @@ test('saving an actual publication time refreshes operations review windows auto
  const saving=save.fire('click');h.request('/api/workspace/publication-time').resolve({created:true,publishedAt:'2026-12-20T02:00:00.000Z'});await new Promise(setImmediate);
  h.request('/api/workspace/metrics-list').resolve({currentRevision:1,entries:[],priorCount:0,total:0,milestones:{source:'user_reported',publishedAt:'2026-12-20T02:00:00.000Z',windows:[]}});await saving;
  assert.ok(h.calls.filter(r=>r==='/api/operations/board').length>before);
+});
+
+test('operations action download uses explicit scope and ignores a response after scope changes',async()=>{
+ const h=setup();await new Promise(setImmediate);
+ h.el('opsDays').value='7';h.el('opsExportScope').value='actions';
+ const pending=h.el('opsDownload').fire('click'),req=h.request('/api/operations/export');
+ assert.equal(req.body.scope,'actions');assert.equal(req.body.days,7);
+ h.el('opsExportScope').value='calendar';await h.el('opsExportScope').fire('change');
+ h.el('opsExportScope').value='actions';await h.el('opsExportScope').fire('change');
+ req.resolve({source:'live',scope:'actions',count:2,csv:'old',filename:'old.csv'});await pending;
+ assert.equal(h.downloads.length,0);
+ const next=h.el('opsDownload').fire('click');h.request('/api/operations/export').resolve({source:'live',scope:'actions',count:3,csv:'new',filename:'xuan-actions.csv'});await next;
+ assert.equal(h.downloads.length,1);assert.equal(h.downloads[0].filename,'xuan-actions.csv');assert.equal(await h.downloads[0].blob.text(),'new');
 });

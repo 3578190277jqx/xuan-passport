@@ -516,7 +516,7 @@ $('evaluateExperiment').addEventListener('click',async()=>{
 if(!demo)refreshExperiments().catch(e=>status('experimentStatus',e.message,true));
 else{$('experimentSelect').disabled=true;$('hookStyle').disabled=true;$('experimentCandidate').disabled=true;status('experimentStatus','演示模式不访问真实实验库。');syncExperiment()}
 
-let operations=null,opsDay=null,opsMode=demo?'demo':'live',opsSeq=0,opsExportBusy=false;
+let operations=null,opsDay=null,opsMode=demo?'demo':'live',opsSeq=0,opsExportBusy=false,opsExportEpoch=0;
 const opsStage={draft:'草稿待审核',exported:'已审核导出 · 待登记',registered:'已登记',invalid:'记录异常'};
 const opsMedia={missing:'素材缺失或路径异常',changed:'素材大小有变化',needs_preflight:'需完整素材预检',needs_digest_check:'路径与大小初检一致，摘要待核',unchecked:'素材未核对'};
 const opsFlags={integrity:'记录完整性异常',version_conflict:'最新草稿与已导出版本不同',media:'素材待处理',legacy_media:'旧版素材待校验',platform:'平台待操作/异常',overdue:'计划时间已过',review:'复盘待处理',draft:'待人工审核',register:'待登记'};
@@ -594,16 +594,17 @@ $('opsFilter').addEventListener('change',()=>{if($('opsFilter').value.startsWith
 $('opsClearDay').addEventListener('click',()=>{opsDay=null;drawOperations()});
 $('opsRefresh').addEventListener('click',()=>{opsDay=null;refreshOperations(demo?'demo':'live')});
 $('opsDemo').addEventListener('click',()=>{opsDay=null;refreshOperations('demo')});
+$('opsExportScope').addEventListener('change',()=>{opsExportEpoch++;status('opsExportStatus','')});
 $('opsDownload').addEventListener('click',async()=>{
- const seq=opsSeq,days=Number($('opsDays').value),mode=opsMode;
+ const seq=opsSeq,days=Number($('opsDays').value),mode=opsMode,scope=$('opsExportScope').value||'calendar',epoch=opsExportEpoch;
  if(opsExportBusy)return;opsExportBusy=true;$('opsDownload').disabled=true;
  try{
-  const data=await api('/api/operations/export',{days,mode});
-  if(seq!==opsSeq)return;
+  const data=await api('/api/operations/export',{days,mode,scope});
+  if(seq!==opsSeq||epoch!==opsExportEpoch)return;
   const url=URL.createObjectURL(new Blob([data.csv],{type:'text/csv;charset=utf-8'})),link=node('a');
   link.href=url;link.download=data.filename;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
-  status('opsExportStatus','已下载 '+data.count+' 条'+(data.source==='demo'?'模拟':'本地')+'计划，不代表已发布。');
- }catch(e){if(seq===opsSeq)status('opsExportStatus',e.message,true)}
+  status('opsExportStatus','已下载 '+data.count+' 条'+(data.source==='demo'?'模拟':'本地')+(scope==='actions'?'待办事项（每项一行）':'计划')+'，不代表已发布。');
+ }catch(e){if(seq===opsSeq&&epoch===opsExportEpoch)status('opsExportStatus',e.message,true)}
  finally{opsExportBusy=false;if(!$('opsRefresh').disabled)$('opsDownload').disabled=!operations||operations.source!==opsMode||operations.days!==Number($('opsDays').value)||Boolean(operations.unavailableSources?.length)}
 });
 refreshOperations();
