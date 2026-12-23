@@ -7,16 +7,16 @@ import vm from 'node:vm';
 // A minimal DOM substitutes only the event and button APIs used by these handlers.
 const script=fs.readFileSync(new URL('../../studio/lab/app.js',import.meta.url),'utf8');
 function setup(){
- const elements=new Map(),pending=[];
+ const elements=new Map(),pending=[],downloads=[],blobs=new Map();
  class Element {
   constructor(){this.value='';this.disabled=false;this.checked=false;this._textContent='';this.listeners={};this.children=[];this.classList={toggle(){}};}
   set textContent(v){this._textContent=v;this.children=[];} get textContent(){return this._textContent;}
   addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}
   fire(type){return Promise.all((this.listeners[type]??[]).map(fn=>fn({target:this})))}
-  replaceChildren(...children){this.children=children;} append(...children){this.children.push(...children);} setAttribute(){}
+  replaceChildren(...children){this.children=children;} append(...children){this.children.push(...children);} setAttribute(){} remove(){} click(){if(this.download)downloads.push({filename:this.download,blob:blobs.get(this.href)})}
  }
  const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id)};
- const ctx=vm.createContext({document:{getElementById:el,querySelector:s=>s.startsWith('meta')?{content:s.includes('demo')?'false':'synthetic'}:el('main'),createElement:()=>new Element()},register:el('register'),queueMicrotask,MutationObserver:class{observe(){}},Option:class{},fetch:async(route,init)=>{
+ const ctx=vm.createContext({document:{getElementById:el,querySelector:s=>s.startsWith('meta')?{content:s.includes('demo')?'false':'synthetic'}:el('main'),createElement:()=>new Element(),body:new Element()},Blob,URL:{createObjectURL:b=>{const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:u=>blobs.delete(u)},setTimeout:fn=>fn(),register:el('register'),queueMicrotask,MutationObserver:class{observe(){}},Option:class{},fetch:async(route,init)=>{
   const body=JSON.parse(init.body);
   if(['/api/preview','/api/export','/api/register','/api/workspace/distribution'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true)=>resolve({ok,json:async()=>data})}));
   const data=route==='/api/experiments/list'?{cards:[]}:route==='/api/workspace/list'?{projects:[]}:{source:'live',summary:{},calendar:[],rows:[]};
@@ -33,7 +33,7 @@ function setup(){
   assert.equal(el('export').disabled,false);
  }
  async function edit(value){el('video').value=value;await el('video').fire('input')}
- return {el,approve,edit,request};
+ return {el,approve,edit,request,downloads};
 }
 test('a delayed export success cannot clear a newer completed review',async()=>{
  const h=setup();await h.approve('old-review');
@@ -80,4 +80,32 @@ test('approved copy package renders nine readonly fields and cannot reappear aft
  late.resolve({status:'exported',mediaVerified:true,tasks:[],copyPackage:pack});await refresh;
  assert.equal(flatten(root).filter(e=>e.readOnly===true).length,0);
  assert.equal(h.el('register').disabled,true);
+});
+
+test('download revalidates the exact approved pack and saves only verified text',async()=>{
+ const h=setup();await h.approve('download-review');
+ const done=h.el('export').fire('click');h.request('/api/export').resolve({projectId:'synthetic'});await new Promise(setImmediate);
+ const pack={reviewHash:'download-review',schedule:'2026-12-25T01:00:00.000Z',platforms:['douyin','xhs','bilibili'].map(platform=>({platform,title:platform+' title',body:platform+' body',tags:['test'],video:'video.mp4',covers:[{ratio:'3x4',file:'cover.png'}]}))};
+ const result={status:'exported',mediaVerified:true,tasks:[],copyPackage:pack};
+ h.request('/api/workspace/distribution').resolve(result);await done;
+ const root=h.el('distributionTasks'),flatten=e=>[e,...e.children.flatMap(flatten)];
+ const button=flatten(root).find(e=>e.className==='download-copy-package');assert.ok(button);
+ const downloading=button.fire('click');assert.equal(button.disabled,true);
+ h.request('/api/workspace/distribution').resolve(result);await downloading;
+ assert.equal(h.downloads.length,1);assert.equal(h.downloads[0].filename,'synthetic-download-review.txt');
+ const content=await h.downloads[0].blob.text();for(const item of pack.platforms){assert.ok(content.includes(item.title));assert.ok(content.includes(item.body));}
+ assert.ok(content.includes('video.mp4'));assert.ok(content.includes('cover.png'));assert.ok(content.includes('#test'));assert.ok(content.includes(pack.reviewHash));
+ const current=flatten(root).find(e=>e.className==='download-copy-package');
+ const invalid=current.fire('click');h.request('/api/workspace/distribution').resolve({status:'exported',mediaVerified:false,tasks:[]});await invalid;
+ assert.equal(h.downloads.length,1);assert.equal(flatten(root).filter(e=>e.readOnly===true).length,0);
+});
+test('an edit while download verification is pending cannot save stale text',async()=>{
+ const h=setup();await h.approve('download-review');
+ const done=h.el('export').fire('click');h.request('/api/export').resolve({projectId:'synthetic'});await new Promise(setImmediate);
+ const pack={reviewHash:'download-review',schedule:'2026-12-25T01:00:00.000Z',platforms:[]};
+ const result={status:'exported',mediaVerified:true,tasks:[],copyPackage:pack};
+ h.request('/api/workspace/distribution').resolve(result);await done;
+ const flatten=e=>[e,...e.children.flatMap(flatten)],button=flatten(h.el('distributionTasks')).find(e=>e.className==='download-copy-package');assert.ok(button);
+ const download=button.fire('click');const request=h.request('/api/workspace/distribution');await h.edit('different.mp4');request.resolve(result);await download;
+ assert.equal(h.downloads.length,0);assert.equal(flatten(h.el('distributionTasks')).filter(e=>e.className==='download-copy-package').length,0);
 });

@@ -183,9 +183,38 @@ function drawMedia(m){
  root.append(node('p','预检读取媒体元数据及 SHA-256，未逐帧解码或上传，平台限制仍需人工核对。','note'));
 }
 const taskLabels={planned:'计划中',pending:'等待',running:'处理中',filled:'已填表',awaiting_user:'待人工发布',scheduled:'已定时',published:'本地记录已发布',failed:'异常',not_logged_in:'未登录',stopped:'已停止',skipped:'跳过',unknown:'未知'};
+function packText(id,pack){
+ const lines=['XUAN Creator Studio / 已审核手动分发文案','作品 ID: '+id,'审核版本: '+pack.reviewHash,'计划时间: '+new Date(pack.schedule).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' (UTC+8)','仅供人工复制；不代表已经发布。'];
+ for(const item of pack.platforms){
+  lines.push('', '=== '+(names[item.platform]||item.platform)+' ===','标题: '+item.title,'正文:',item.body,'标签: '+item.tags.map(t=>'#'+t).join(' '),'视频: '+item.video,'封面: '+item.covers.map(c=>c.ratio+' '+c.file).join(' / '));
+ }
+ return lines.join('\r\n')+'\r\n';
+}
+async function downloadCopyPackage(button,pack){
+ if(button.disabled||demo||!distributionRef||pack.reviewHash!==distributionRef.hash)return;
+ const ref=distributionRef;button.disabled=true;
+ try{
+  const state=await api('/api/workspace/distribution',ref);
+  if(ref!==distributionRef)return;
+  drawDistribution(state);
+  const ready=state.status==='exported'&&state.mediaVerified;
+  exportedId=ready?ref.id:null;exportedHash=ready?ref.hash:null;register.disabled=!ready;
+  const verified=state.copyPackage;
+  if(!state.mediaVerified||!verified||verified.reviewHash!==ref.hash){
+   status('exportstatus','素材或审核凭证发生变化，已停止下载。请重新核对。',true);return;
+  }
+  const blob=new Blob(['\uFEFF',packText(ref.id,verified)],{type:'text/plain;charset=utf-8'});
+  const url=URL.createObjectURL(blob),link=node('a');link.href=url;link.download=ref.id+'-'+ref.hash+'.txt';document.body.append(link);
+  try{link.click()}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+  status('exportstatus','已生成经重新核对的本地文案文件，未上传或发布。');
+ }catch(e){
+  if(ref===distributionRef){$('distributionTasks').textContent='无法重新核对分发文案：'+e.message;register.disabled=true;status('exportstatus','下载已停止，请重新核对。',true);}
+ }finally{button.disabled=false}
+}
 function drawCopyPackage(root,pack){
  if(!pack)return;
  const section=node('div',undefined,'copy-package');
+ const download=node('button','下载审核文案 TXT','download-copy-package');download.type='button';download.addEventListener('click',()=>downloadCopyPackage(download,pack));section.append(download);
  section.append(node('h3','已审核分平台文案'),node('p','手动选择复制，不自动上传或发布。版本 '+pack.reviewHash.slice(0,12)+' · '+new Date(pack.schedule).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' (UTC+8)','note'));
  for(const item of pack.platforms){
   const card=node('article',undefined,'variant');card.append(node('h3',names[item.platform]||item.platform));
