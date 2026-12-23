@@ -115,7 +115,7 @@ async function reconcileDistribution(r){
  try{
   const d=await api('/api/workspace/distribution',{id:r.brief.id,hash:r.hash});
   if(epoch!==reviewEpoch||snapshot!==libSnapshot())return;
-  drawDistribution(d);distributionRef={id:r.brief.id,hash:r.hash};
+  distributionRef={id:r.brief.id,hash:r.hash};drawDistribution(d);
  $('refreshDistribution').disabled=false;
  if(d.status==='exported'&&!d.mediaVerified){
   status('exportstatus','旧版导出缺少素材校验，或素材已修改。请使用新作品 ID 重新审核导出。',true);
@@ -226,6 +226,64 @@ function drawCopyPackage(root,pack){
  root.append(section);
 }
 
+
+function drawManualMetrics(card,task,existing){
+ const panel=node('details',undefined,'manual-metrics'),summary=node('summary','人工运营复盘（非平台核验）');
+ panel.append(summary,node('p','手工记录已发布作品的实际发布时间和观察时间（北京时间），缺失互动项留空，不自动访问平台或参与平台数据实验。','note'));
+ const items=node('div',undefined,'manual-metrics-list'),form=node('div',undefined,'manual-metrics-form'),ref=distributionRef;
+ const fields={};
+ for(const [key,label,type] of [['publishedAt','实际发布时间（UTC+8）','datetime-local'],['sampledAt','观察时间（UTC+8）','datetime-local'],['views','播放/浏览量（必填）','number'],['likes','点赞','number'],['comments','评论','number'],['favorites','收藏','number'],['shares','分享','number']]){
+  const field=node('label',label,'inputlabel'),input=node('input');input.type=type;input.setAttribute('aria-label',label);
+  if(type==='number'){input.min='0';input.max='1000000000000';input.step='1';input.placeholder=key==='views'?'必填':'未知留空'}
+  else input.step='60';
+  field.append(input);form.append(field);fields[key]=input;
+ }
+ const consent=node('label','我确认这些是本人观察的数据，非平台自动核验','inputlabel'),check=node('input');check.type='checkbox';consent.append(check);
+ const save=node('button','保存观察记录','manual-metrics-save');save.type='button';save.disabled=true;
+ const notice=node('p','','note');let loaded=false,busy=false,current=false,lockedPublishedAt=null;
+ const live=()=>ref===distributionRef&&panel.isConnected&&!demo;
+ const update=()=>{save.disabled=!current||busy||!check.checked||!fields.publishedAt.value||!fields.sampledAt.value||!fields.views.value||!Object.values(fields).every(v=>v.checkValidity())};
+ for(const el of Object.values(fields))el.addEventListener('input',update);check.addEventListener('change',update);
+ const labels={views:'播放/浏览',likes:'赞',comments:'评',favorites:'藏',shares:'分享'};
+ const beijing=iso=>new Date(Date.parse(iso)+8*3600000).toISOString().slice(0,16);
+ const showTime=iso=>beijing(iso).replace('T',' ')+' UTC+8';
+ const load=async()=>{
+  current=false;update();items.textContent='读取本地观察记录…';
+  try{
+   const data=await api('/api/workspace/metrics-list',{...ref,platform:task.platform});
+   if(!live())return;
+   items.replaceChildren();
+   if(data.currentRevision!==existing.revision){items.textContent='链接版本变化，请刷新分发状态。';return}
+   loaded=true;current=true;
+   items.append(node('p','当前链接 v'+existing.revision+' · '+data.total+' 条观察；旧链接版本保留 '+data.priorCount+' 条（不混入当前数据）。','note'));
+   if(data.total>data.entries.length)items.append(node('p','仅显示最近100条记录。','note'));
+   if(!data.entries.length)items.append(node('p','尚无人工观察记录','note'));
+   for(const entry of data.entries){
+    const row=node('article',undefined,'variant');
+    row.append(node('p','本人记录 · '+showTime(entry.sampledAt)+' · 发布后 '+Math.round(entry.ageHours*10)/10+' 小时','note'),node('p',Object.entries(labels).map(([k,v])=>v+' '+(entry.metrics[k]??'未知')).join(' / ')),node('p','互动率 '+(entry.interactionRate===null?'未知':entry.interactionRate+'%')+'（非平台核验）','note'));
+    items.append(row);
+   }
+   if(data.entries.length){lockedPublishedAt=data.entries[0].publishedAt;fields.publishedAt.value=beijing(lockedPublishedAt);fields.publishedAt.readOnly=true;}
+   update();
+  }catch(e){if(live())items.textContent='观察记录读取失败：'+e.message;}
+ };
+ panel.addEventListener('toggle',()=>{if(panel.open&&!loaded&&!busy&&live())return load()});
+ save.addEventListener('click',async()=>{
+  if(save.disabled||!live())return;
+  busy=true;update();notice.textContent='';
+  try{
+   const toUtc=v=>new Date(v+':00+08:00').toISOString();
+   const metrics=Object.fromEntries(Object.keys(labels).map(k=>[k,fields[k].value===''?null:Number(fields[k].value)]));
+   const result=await api('/api/workspace/metrics',{...ref,platform:task.platform,expectedRevision:existing.revision,publishedAt:lockedPublishedAt??toUtc(fields.publishedAt.value),sampledAt:toUtc(fields.sampledAt.value),metrics,confirm:true});
+   if(!live())return;
+   check.checked=false;notice.textContent=result.created?'人工记录已保存（未核验平台）':'该观察已存在，未重复保存。';
+   await load();
+  }catch(e){if(live())notice.textContent=e.message;}
+  finally{busy=false;if(live())update()}
+ });
+ form.append(consent,save,notice);panel.append(form,items);card.append(panel);
+}
+
 function drawManualReceipts(root,d){
  if(d.status!=='registered')return;
  const section=node('div',undefined,'copy-package');
@@ -236,6 +294,7 @@ function drawManualReceipts(root,d){
   if(existing){
    const label=node('label','本人已记录（未核验）','inputlabel'),input=node('textarea');input.readOnly=true;input.rows=2;input.value=existing.url;label.append(input);card.append(label,node('p',new Date(existing.recordedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' (UTC+8)','note'));
    card.append(node('p','记录版本 v'+existing.revision+' · 更正不等于重新发布','note'));
+   drawManualMetrics(card,task,existing);
    if(existing.revision>1){
     const history=node('div',undefined,'receipt-history'),load=node('button','查看更正历史','receipt-history-load'),items=node('div',undefined,'receipt-history-items');
     load.type='button';history.append(load,items);card.append(history);

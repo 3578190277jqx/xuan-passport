@@ -22,6 +22,8 @@ test('demo mode produces template draft, blocks export and local model, displays
  assert.equal((await post('/api/workspace/receipt',{id:brief.id,hash:'0'.repeat(64),platform:'douyin',url:'https://www.douyin.com/video/123456789',confirm:true})).status,403);
  assert.equal((await post('/api/workspace/receipt-history',{id:brief.id,hash:'0'.repeat(64),platform:'douyin'})).status,403);
  assert.equal((await post('/api/workspace/receipt-history',{id:brief.id,hash:'0'.repeat(64),platform:'douyin'},{'x-lab-token':''})).status,403);
+ assert.equal((await post('/api/workspace/metrics',{confirm:true})).status,403);
+ assert.equal((await post('/api/workspace/metrics-list',{})).status,403);
  const c=await post('/api/compare',{mode:'demo'});assert.equal(c.status,200);const j=await c.json();assert.equal(j.source,'demo');assert.equal(j.platforms[0].status,'comparable');
 });
 import fs from 'node:fs';

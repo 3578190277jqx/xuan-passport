@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import {tmpdir} from 'node:os';
+import {DatabaseSync} from 'node:sqlite';
+import {createLabHandler} from '../../studio/lab/server.mjs';
+import {makeConfig} from '../../studio/policy.mjs';
+import {templateDraft} from '../../studio/lab/content.mjs';
+import {makeMedia} from './media-fixture.mjs';
+
+test('manual observations are immutable, receipt-version scoped and never change platform data',async()=>{
+ const runtime=fs.mkdtempSync(path.join(tmpdir(),'xuan-metrics-')),cfg=makeConfig(runtime,'a'.repeat(48)),id='metric-test',dir=path.join(cfg.rootPath,id);
+ fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(runtime,'config.json'),JSON.stringify(cfg));
+ const assets={video:'video.mp4',covers:{'3x4':'three.png','4x3':'four.png','16x9':'wide.jpg'}};
+ makeMedia(dir,assets);
+ const brief={id,topic:'Synthetic content',audience:'Students',goal:'Learn',facts:['Synthetic source'],schedule:'2026-12-01T12:00:00+08:00'};
+ const data={brief,draft:templateDraft(brief),choices:{douyin:0,xhs:0,bilibili:0},assets};
+ const token='synthetic-metrics',now=Date.parse('2026-12-23T12:00:00Z');
+ const server=http.createServer(createLabHandler({token,runtimeRoot:runtime,clock:()=>now}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const root='http://127.0.0.1:'+server.address().port;
+ const call=async(route,body,status=200,headers={})=>{const r=await fetch(root+route,{method:'POST',headers:{Origin:root,'Content-Type':'application/json','x-lab-token':token,...headers},body:JSON.stringify(body)});const j=await r.json();assert.equal(r.status,status,JSON.stringify(j));return j};
+ try{
+  const p=await call('/api/preview',data);
+  await call('/api/export',{...data,hash:p.hash,mediaHash:p.media.hash,confirm:true},201);
+  await call('/api/register',{id,hash:p.hash,confirm:true});
+  const ref={id,hash:p.hash,platform:'douyin'},base={...ref,expectedRevision:1,publishedAt:'2026-12-01T04:00:00Z',sampledAt:'2026-12-02T04:00:00Z',metrics:{views:1200,likes:35,comments:10,favorites:null,shares:0},confirm:true};
+  await call('/api/workspace/metrics',base,409);
+  const receipt=await call('/api/workspace/receipt',{...ref,url:'https://www.douyin.com/video/123456789',confirm:true},201);
+  await call('/api/workspace/metrics',{...base,confirm:false},400);
+  await call('/api/workspace/metrics',{...base,metrics:{...base.metrics,likes:-1}},400);
+  await call('/api/workspace/metrics',{...base,sampledAt:'2026-12-01T03:59:00Z'},400);
+  await call('/api/workspace/metrics',{...base,sampledAt:'2026-12-24T04:00:00Z'},400);
+  await call('/api/workspace/metrics',{...base,publishedAt:'2026-12-01T04:00:00'},400);
+  await call('/api/workspace/metrics',base,403,{'x-lab-token':''});
+  const saved=await call('/api/workspace/metrics',base,201);
+  assert.equal(saved.observation.source,'user_reported');
+  assert.equal(saved.observation.metrics.favorites,null);
+  assert.equal(saved.observation.ageHours,24);
+  assert.equal(saved.observation.interactionRate,null);
+  assert.equal((await call('/api/workspace/metrics',base)).created,false);
+  await call('/api/workspace/metrics',{...base,metrics:{...base.metrics,views:999}},409);
+  const nextSample={...base,sampledAt:'2026-12-04T04:00:00Z',metrics:{views:2000,likes:60,comments:10,favorites:20,shares:10}};
+  await call('/api/workspace/metrics',{...nextSample,publishedAt:'2026-12-01T05:00:00Z'},409);
+  const next=await call('/api/workspace/metrics',nextSample,201);
+  assert.equal(next.observation.interactionRate,5);
+  const list=await call('/api/workspace/metrics-list',ref);
+  assert.equal(list.currentRevision,1);assert.equal(list.entries.length,2);assert.equal(list.entries[0].sampledAt,next.observation.sampledAt);
+  await call('/api/workspace/receipt',{...ref,url:'https://www.douyin.com/video/987654321',confirm:true,correction:{expectedUrl:receipt.receipt.url,expectedRevision:1,reason:'replaced_post'}});
+  await call('/api/workspace/metrics',nextSample,409);
+  const after=await call('/api/workspace/metrics-list',ref);
+  assert.equal(after.currentRevision,2);assert.deepEqual(after.entries,[]);assert.equal(after.priorCount,2);
+  const state=await call('/api/workspace/distribution',{id,hash:p.hash});assert.ok(state.tasks.every(t=>t.state==='planned'));
+  const db=new DatabaseSync(path.join(runtime,'hub.db'),{readOnly:true});try{assert.equal(db.prepare('SELECT count(*) AS n FROM samples').get().n,0)}finally{db.close()}
+ }finally{server.closeAllConnections();await new Promise(r=>server.close(r));if(path.dirname(path.resolve(runtime))===path.resolve(tmpdir())&&path.basename(runtime).startsWith('xuan-metrics-'))fs.rmSync(runtime,{recursive:true,force:true});}
+});

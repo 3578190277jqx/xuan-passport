@@ -74,3 +74,66 @@ export function saveManualReceipt(file,projectRoot,dbfile,input,now=Date.now()){
   }catch(e){db.exec('ROLLBACK');throw e}
  }finally{db.close()}
 }
+
+const metricNames=['views','likes','comments','favorites','shares'];
+function metricRef(projectRoot,dbfile,input){
+ const {id,hash,platform}=input??{};
+ if(!Object.hasOwn(routes,platform)||typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash))throw new WorkspaceError(400,'Invalid observation reference');
+ if(distributionStatus(projectRoot,dbfile,id,hash).status!=='registered')throw new WorkspaceError(409,'Register the exact reviewed work before recording observations');
+ return {id,hash,platform};
+}
+function isoTime(v){
+ if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(v))throw new WorkspaceError(400,'Use explicit UTC timestamps');
+ const ms=Date.parse(v);
+ if(!Number.isFinite(ms)||new Date(ms).toISOString()!==(v.length===20?v.replace('Z','.000Z'):v))throw new WorkspaceError(400,'Invalid timestamp');
+ return new Date(ms).toISOString();
+}
+function hasMetrics(db){return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_observations'").get())}
+export function manualMetricsList(file,projectRoot,dbfile,input){
+ const {id,hash,platform}=metricRef(projectRoot,dbfile,input);
+ const empty={currentRevision:null,entries:[],priorCount:0,total:0};
+ if(!fs.existsSync(file))return empty;
+ const db=new DatabaseSync(file,{readOnly:true});
+ try{
+  db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000; BEGIN;');
+  const receipt=readRows(db,id,hash).find(r=>r.platform===platform);
+  if(!receipt)return empty;
+  if(!hasMetrics(db))return {...empty,currentRevision:receipt.revision};
+  const [current,prior]=[db.prepare('SELECT COUNT(*) AS n FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=?').get(id,hash,platform,receipt.revision).n,db.prepare('SELECT COUNT(*) AS n FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision<>?').get(id,hash,platform,receipt.revision).n];
+  const entries=db.prepare('SELECT observation FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=? ORDER BY sampled_at DESC LIMIT 100').all(id,hash,platform,receipt.revision).map(r=>JSON.parse(r.observation));
+  return {currentRevision:receipt.revision,entries,priorCount:prior,total:current};
+ }finally{db.close()}
+}
+export function saveManualMetrics(file,projectRoot,dbfile,input,now=Date.now()){
+ if(input?.confirm!==true)throw new WorkspaceError(400,'Explicit user confirmation required');
+ const {id,hash,platform}=metricRef(projectRoot,dbfile,input);
+ const {expectedRevision,metrics}=input;
+ if(!Number.isSafeInteger(expectedRevision)||expectedRevision<1||!metrics||Object.keys(metrics).length!==metricNames.length||!metricNames.every(k=>Object.hasOwn(metrics,k)&&(metrics[k]===null||Number.isSafeInteger(metrics[k])&&metrics[k]>=0&&metrics[k]<=1e12))||metrics.views===null)throw new WorkspaceError(400,'Provide views and nonnegative integer or unknown interaction counts');
+ const publishedAt=isoTime(input.publishedAt),sampledAt=isoTime(input.sampledAt);
+ const ageHours=(Date.parse(sampledAt)-Date.parse(publishedAt))/3600000;
+ if(ageHours<0||Date.parse(sampledAt)>now)throw new WorkspaceError(400,'Observation must follow publication and not be in the future');
+ if(!fs.existsSync(file))throw new WorkspaceError(409,'Record a public post link first');
+ const db=new DatabaseSync(file);
+ try{
+  db.exec('PRAGMA busy_timeout=4000; BEGIN IMMEDIATE;');
+  try{
+   const receipt=readRows(db,id,hash).find(r=>r.platform===platform);
+   if(!receipt||receipt.revision!==expectedRevision)throw new WorkspaceError(409,'Post link changed or missing; refresh before recording');
+   db.exec('CREATE TABLE IF NOT EXISTS manual_observations (project_id TEXT NOT NULL, review_hash TEXT NOT NULL, platform TEXT NOT NULL, revision INTEGER NOT NULL, sampled_at TEXT NOT NULL, observation TEXT NOT NULL, PRIMARY KEY(project_id,review_hash,platform,revision,sampled_at))');
+   const counts=Object.fromEntries(metricNames.map(k=>[k,metrics[k]]));
+   const complete=metricNames.slice(1).every(k=>counts[k]!==null);
+   const interactionRate=complete&&counts.views>0?Math.round(metricNames.slice(1).reduce((sum,k)=>sum+counts[k],0)/counts.views*10000)/100:null;
+   const observation={source:'user_reported',receiptRevision:receipt.revision,publishedAt,sampledAt,ageHours,metrics:counts,interactionRate};
+   const row=db.prepare('SELECT observation FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=? AND sampled_at=?').get(id,hash,platform,receipt.revision,sampledAt);
+   if(row){
+    const previous=JSON.parse(row.observation);
+    if(JSON.stringify(previous)!==JSON.stringify(observation))throw new WorkspaceError(409,'Observation at this time already exists; use a new actual sample time');
+    db.exec('COMMIT');return {created:false,observation:previous};
+   }
+   const earlier=db.prepare('SELECT observation FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=? LIMIT 1').get(id,hash,platform,receipt.revision);
+   if(earlier&&JSON.parse(earlier.observation).publishedAt!==publishedAt)throw new WorkspaceError(409,'Publication time differs from existing observations for this link version');
+   db.prepare('INSERT INTO manual_observations VALUES (?,?,?,?,?,?)').run(id,hash,platform,receipt.revision,sampledAt,JSON.stringify(observation));
+   db.exec('COMMIT');return {created:true,observation};
+  }catch(e){db.exec('ROLLBACK');throw e}
+ }finally{db.close()}
+}
