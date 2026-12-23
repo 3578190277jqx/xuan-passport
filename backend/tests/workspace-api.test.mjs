@@ -116,3 +116,39 @@ test('fork detaches a source experiment without editing the source',async()=>{
   assert.deepEqual((await post('/api/workspace/load',{id:brief.id})).brief.experiment,experiment);
  });
 });
+
+test('portable draft backup restores only selected saved content into a fresh project',async()=>{
+ await fixture(false,async({post,dir,restart})=>{
+  const {draft}=await post('/api/draft',{brief,mode:'template'});
+  await post('/api/workspace/save',{brief,draft,choices,assets,expectedRevision:0},201);
+  const next=structuredClone(draft);next.platforms.xhs.title='Later title';
+  await post('/api/workspace/save',{brief,draft:next,choices,assets,expectedRevision:1},201);
+  const backup=await post('/api/workspace/backup',{id:brief.id,revision:1});
+  assert.equal(backup.version,1);assert.equal(backup.revision,1);assert.match(backup.digest,/^[a-f0-9]{64}$/);
+  assert.deepEqual(backup.content.draft,draft);assert.deepEqual(backup.content.choices,choices);assert.equal(backup.content.assets,undefined);
+  assert.equal(JSON.stringify(backup).includes('three.png'),false);
+  const request={backup,newId:'recovered-story',schedule:'2027-01-04T18:00:00+08:00',confirm:true};
+  const restored=await post('/api/workspace/import-backup',request,201);assert.equal(restored.revision,1);
+  await restart();
+  const recovered=await post('/api/workspace/load',{id:restored.id});assert.deepEqual(recovered.draft,draft);assert.equal(recovered.brief.schedule,'2027-01-04T10:00:00.000Z');
+  assert.equal(recovered.assets.covers['3x4'],'cover-3x4.png');assert.equal(recovered.history.length,1);
+  assert.equal((await post('/api/workspace/load',{id:brief.id})).latestRevision,2);
+  assert.equal((await post('/api/workspace/distribution',{id:restored.id,hash:restored.hash})).status,'not_exported');
+  await post('/api/workspace/import-backup',request,409);
+  await post('/api/workspace/import-backup',{...request,newId:'tampered',backup:{...backup,digest:'0'.repeat(64)}},400);
+  await post('/api/workspace/import-backup',{...request,newId:'unknown-version',backup:{...backup,version:2}},400);
+  await post('/api/workspace/import-backup',{...request,newId:'unconfirmed',confirm:false},400);
+  await post('/api/workspace/import-backup',{...request,newId:'../bad'},400);
+  fs.mkdirSync(path.join(dir,'projects','existing-media'),{recursive:true});
+  await post('/api/workspace/import-backup',{...request,newId:'existing-media'},409);
+  assert.equal((await post('/api/workspace/list',{})).projects.length,2);
+  assert.equal(fs.existsSync(path.join(dir,'projects','recovered-story')),false);
+  const hub=new DatabaseSync(path.join(dir,'hub.db'));hub.exec("CREATE TABLE episodes(id TEXT PRIMARY KEY); INSERT INTO episodes VALUES ('registered-old')");hub.close();
+  await post('/api/workspace/import-backup',{...request,newId:'registered-old'},409);
+  await post('/api/workspace/import-backup',{...request,newId:'invalid-extra',backup:{...backup,content:{...backup.content,token:'synthetic-secret'}}},400);
+  const fresh=path.join(dir,'fresh.db');
+  assert.throws(()=>workspaceRequest(fresh,'import-backup',{...request,newId:brief.id}),/new project ID/i);
+  assert.equal(fs.existsSync(fresh),false);
+ });
+ await fixture(true,async({post,dir})=>{await post('/api/workspace/backup',{},403);await post('/api/workspace/import-backup',{},403);assert.equal(fs.existsSync(path.join(dir,'drafts.db')),false)});
+});

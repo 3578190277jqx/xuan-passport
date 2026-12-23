@@ -83,6 +83,9 @@ function syncLibrary(){
  $('loadVersion').disabled=demo||libraryBusy||!$('savedVersion').value||$('savedProject').value!==loadedProject||$('generate').disabled;
  $('diffVersion').disabled=$('loadVersion').disabled;
  $('forkVersion').disabled=$('loadVersion').disabled||!$('forkId').value.trim()||!$('forkSchedule').value;
+ $('backupVersion').disabled=$('loadVersion').disabled;
+ $('backupFile').disabled=demo||libraryBusy;
+ $('restoreBackup').disabled=demo||libraryBusy||$('generate').disabled||!$('backupFile').files.length||!$('restoreId').value.trim()||!$('restoreSchedule').value;
  const editing=loadedProject&&draft&&brief.id===loadedProject;
  $('savedRevision').textContent=editing?('v'+viewRevision+' / latest v'+headRevision+(libSnapshot()!==savedSnapshot?' · 未保存修改':'')):'未保存';
  $('saveDraft').textContent=editing&&viewRevision<headRevision?'恢复此版本为新版本':'保存新版本';
@@ -190,6 +193,36 @@ $('forkVersion').addEventListener('click',async()=>{
   try{await refreshProjects();libraryStatus('已创建独立草稿 '+r.id+' v1。请在作品列表选择新草稿，重新准备素材并审核。原作品未修改。')}
   catch(e){libraryStatus('独立草稿 '+r.id+' 创建成功；列表刷新失败，请重新加载页面。',true)}
  }catch(e){libraryStatus('创建独立草稿失败：'+e.message,true)}
+ finally{libraryBusy=false;syncLibrary()}
+});
+
+for(const field of ['backupFile','restoreId','restoreSchedule'])for(const event of ['input','change'])$(field).addEventListener(event,syncLibrary);
+$('backupVersion').addEventListener('click',async()=>{
+ if($('backupVersion').disabled)return;
+ const id=$('savedProject').value,revision=Number($('savedVersion').value);
+ libraryBusy=true;syncLibrary();
+ try{
+  const backup=await api('/api/workspace/backup',{id,revision});
+  if(id!==$('savedProject').value||revision!==Number($('savedVersion').value))throw new Error('选择已改变，请重新下载。');
+  const blob=new Blob([JSON.stringify(backup,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=url;a.download='xuan-draft-'+id+'-v'+revision+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  libraryStatus('已生成本地备份下载，内容可能含私人信息，请妥善保存。');
+ }catch(e){libraryStatus('备份失败：'+e.message,true)}
+ finally{libraryBusy=false;syncLibrary()}
+});
+$('restoreBackup').addEventListener('click',async()=>{
+ if($('restoreBackup').disabled)return;
+ const file=$('backupFile').files[0],newId=$('restoreId').value.trim(),schedule=$('restoreSchedule').value+':00+08:00';
+ libraryBusy=true;syncLibrary();
+ try{
+  if(file.size>100*1024)throw new Error('备份文件超过 100KB。');
+  const backup=JSON.parse(await file.text());
+  if($('backupFile').files[0]!==file||$('restoreId').value.trim()!==newId||$('restoreSchedule').value+':00+08:00'!==schedule)throw new Error('恢复选项已变化，请重试。');
+  const r=await api('/api/workspace/import-backup',{backup,newId,schedule,confirm:true});
+  $('backupFile').value='';$('restoreId').value='';$('restoreSchedule').value='';
+  try{await refreshProjects();libraryStatus('已恢复新草稿 '+r.id+' v1；请重新准备素材并审核。原作品不变。')}
+  catch{libraryStatus('恢复已成功，刷新列表失败，请重载页面。',true)}
+ }catch(e){libraryStatus('恢复失败：'+e.message,true)}
  finally{libraryBusy=false;syncLibrary()}
 });
 $('loadProject').addEventListener('click',()=>loadRevision($('savedProject').value));

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {normalizeBrief,validateDraft,normalizedChoices,normalizedAssets,reviewHash} from './content.mjs';
 
@@ -21,11 +22,65 @@ function open(file){
 }
 function withDb(file,fn){const db=open(file);try{return fn(db)}finally{db.close()}}
 const latest=(db,id)=>db.prepare('SELECT revision,hash FROM revisions WHERE id=? ORDER BY revision DESC LIMIT 1').get(id);
+
+function assertNewId(db,newId,targets){
+    if(latest(db,newId))throw new WorkspaceError(409,'Project ID already exists');
+    if(targets.projectRoot&&fs.existsSync(targets.projectRoot)&&fs.readdirSync(targets.projectRoot).some(name=>name.toLowerCase()===newId))throw new WorkspaceError(409,'Project directory already exists');
+    if(targets.dbfile&&fs.existsSync(targets.dbfile)){
+     const hub=new DatabaseSync(targets.dbfile,{readOnly:true});
+     try{if(hub.prepare("SELECT 1 FROM sqlite_master WHERE name='episodes' AND type='table'").get()&&hub.prepare('SELECT 1 FROM episodes WHERE lower(id)=?').get(newId))throw new WorkspaceError(409,'Project already registered');}finally{hub.close()}
+    }
+
+}
+function portableContent(source){
+ const base={...source.brief};delete base.experiment;
+ const brief=normalizeBrief(base),draft=validateDraft(brief,source.draft),choices=normalizedChoices(source.choices);
+ return {brief,draft,choices};
+}
+const digestBackup=body=>createHash('sha256').update(JSON.stringify(body)).digest('hex');
+function insertNewDraft(db,source,newId,schedule){
+ const {brief:oldBrief,draft,choices}=portableContent(source);
+ const brief=normalizeBrief({...oldBrief,id:newId,schedule});
+ const assets=normalizedAssets({video:'video.mp4',covers:{'3x4':'cover-3x4.png','4x3':'cover-4x3.png','16x9':'cover-16x9.png'}});
+ const hash=reviewHash(brief,draft,choices,assets),payload=JSON.stringify({brief,draft,choices,assets});
+ db.prepare('INSERT INTO revisions VALUES (?,?,?,?,?,?)').run(newId,1,hash,payload,brief.topic,new Date().toISOString());
+ return {id:newId,revision:1,hash,created:true};
+}
 export function workspaceRequest(file,action,input,targets={}){
  if(!input||typeof input!=='object'||Array.isArray(input))throw new WorkspaceError(400,'Invalid workspace input');
  if(action==='list'){
   if(!fs.existsSync(file))return {projects:[]};
   return withDb(file,db=>({projects:db.prepare('SELECT r.id,r.revision,r.topic,r.updated_at AS updatedAt FROM revisions r JOIN (SELECT id,MAX(revision) AS revision FROM revisions GROUP BY id) x ON r.id=x.id AND r.revision=x.revision ORDER BY r.updated_at DESC,r.id').all()}));
+ }
+
+ if(action==='backup'){
+  const id=projectId(input.id),revision=input.revision;
+  if(!validRevision(revision))throw new WorkspaceError(400,'Explicit saved revision required');
+  if(!fs.existsSync(file))throw new WorkspaceError(404,'Draft not found');
+  const db=new DatabaseSync(file,{readOnly:true});
+  try{
+   const row=db.prepare('SELECT payload FROM revisions WHERE id=? AND revision=?').get(id,revision);
+   if(!row)throw new WorkspaceError(404,'Revision not found');
+   const body={version:1,revision,content:portableContent(JSON.parse(row.payload))};
+   return {...body,digest:digestBackup(body)};
+  }finally{db.close()}
+ }
+ if(action==='import-backup'){
+  const newId=projectId(input.newId),backup=input.backup;
+  if(input.confirm!==true||!backup||typeof backup!=='object'||Array.isArray(backup)||Object.keys(backup).length!==4||backup.version!==1||!validRevision(backup.revision)||typeof backup.digest!=='string')throw new WorkspaceError(400,'Invalid or unconfirmed backup');
+  const content=portableContent(backup.content),body={version:1,revision:backup.revision,content};
+  if(JSON.stringify(content)!==JSON.stringify(backup.content)||digestBackup(body)!==backup.digest)throw new WorkspaceError(400,'Backup integrity check failed');
+  if(newId===content.brief.id)throw new WorkspaceError(400,'Choose a new project ID distinct from the backup source');
+  // Validate the target before creating the DB.
+  normalizeBrief({...content.brief,id:newId,schedule:input.schedule});
+  return withDb(file,db=>{
+   db.exec('BEGIN IMMEDIATE');
+   try{
+    assertNewId(db,newId,targets);
+    const result=insertNewDraft(db,content,newId,input.schedule);
+    db.exec('COMMIT');return result;
+   }catch(e){db.exec('ROLLBACK');throw e}
+  });
  }
  if(action==='fork'){
   const id=projectId(input.id),newId=projectId(input.newId),rev=input.revision;
@@ -34,21 +89,11 @@ export function workspaceRequest(file,action,input,targets={}){
   return withDb(file,db=>{
    db.exec('BEGIN IMMEDIATE');
    try{
-    if(latest(db,newId))throw new WorkspaceError(409,'Project ID already exists');
-    if(targets.projectRoot&&fs.existsSync(targets.projectRoot)&&fs.readdirSync(targets.projectRoot).some(name=>name.toLowerCase()===newId))throw new WorkspaceError(409,'Project directory already exists');
-    if(targets.dbfile&&fs.existsSync(targets.dbfile)){
-     const hub=new DatabaseSync(targets.dbfile,{readOnly:true});
-     try{if(hub.prepare("SELECT 1 FROM sqlite_master WHERE name='episodes' AND type='table'").get()&&hub.prepare('SELECT 1 FROM episodes WHERE lower(id)=?').get(newId))throw new WorkspaceError(409,'Project already registered');}finally{hub.close()}
-    }
+    assertNewId(db,newId,targets);
     const row=db.prepare('SELECT payload FROM revisions WHERE id=? AND revision=?').get(id,rev);
     if(!row)throw new WorkspaceError(404,'Revision not found');
-    const source=JSON.parse(row.payload),base={...source.brief,id:newId,schedule:input.schedule};delete base.experiment;
-    const brief=normalizeBrief(base),draft=validateDraft(brief,source.draft),choices=normalizedChoices(source.choices);
-    // New project starts with only suggested filenames; never copy source media or approvals.
-    const assets=normalizedAssets({video:'video.mp4',covers:{'3x4':'cover-3x4.png','4x3':'cover-4x3.png','16x9':'cover-16x9.png'}});
-    const hash=reviewHash(brief,draft,choices,assets),payload=JSON.stringify({brief,draft,choices,assets});
-    db.prepare('INSERT INTO revisions VALUES (?,?,?,?,?,?)').run(newId,1,hash,payload,brief.topic,new Date().toISOString());
-    db.exec('COMMIT');return {id:newId,revision:1,hash,created:true};
+    const result=insertNewDraft(db,JSON.parse(row.payload),newId,input.schedule);
+    db.exec('COMMIT');return result;
    }catch(e){db.exec('ROLLBACK');throw e}
   });
  }
