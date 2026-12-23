@@ -258,6 +258,18 @@ function drawManualMetrics(card,task,existing){
    items.append(node('p','当前链接 v'+existing.revision+' · '+data.total+' 条观察；旧链接版本保留 '+data.priorCount+' 条（不混入当前数据）。','note'));
    if(data.total>data.entries.length)items.append(node('p','仅显示最近100条记录。','note'));
    if(!data.entries.length)items.append(node('p','尚无人工观察记录','note'));
+   if(data.milestones?.source==='user_reported'){
+    const lane=node('section',undefined,'manual-metrics-milestones');
+    lane.append(node('h4','固定龄期复盘 D1 / D3 / D7'),node('p','仅用本人记录的实际观察，窗口内选最接近目标时刻的一次；不跨链接版本、不补造缺失数据。','note'));
+    const states={waiting:'尚未到窗',open:'观察窗口已开启',missed:'已错过窗口，无可用观察',recorded:'已记录'};
+    for(const w of data.milestones.windows){
+     const row=node('article',undefined,'variant'),o=w.observation;
+     row.append(node('strong','D'+w.days+' · '+states[w.state]),node('p','目标 '+showTime(w.targetAt)+'（±'+w.toleranceHours+' 小时）','note'));
+     if(o)row.append(node('p','实际 '+Math.round(o.ageHours*10)/10+' 小时 · 播放/阅读 '+o.metrics.views+' · 互动率 '+(o.interactionRate===null?'未知':o.interactionRate+'%')));
+     lane.append(row);
+    }
+    items.append(lane);
+   }
    for(const entry of data.entries){
     const row=node('article',undefined,'variant');
     row.append(node('p','本人记录 · '+showTime(entry.sampledAt)+' · 发布后 '+Math.round(entry.ageHours*10)/10+' 小时','note'),node('p',Object.entries(labels).map(([k,v])=>v+' '+(entry.metrics[k]??'未知')).join(' / ')),node('p','互动率 '+(entry.interactionRate===null?'未知':entry.interactionRate+'%')+'（非平台核验）','note'));

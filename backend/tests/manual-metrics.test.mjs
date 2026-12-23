@@ -17,7 +17,7 @@ test('manual observations are immutable, receipt-version scoped and never change
  makeMedia(dir,assets);
  const brief={id,topic:'Synthetic content',audience:'Students',goal:'Learn',facts:['Synthetic source'],schedule:'2026-12-01T12:00:00+08:00'};
  const data={brief,draft:templateDraft(brief),choices:{douyin:0,xhs:0,bilibili:0},assets};
- const token='synthetic-metrics',now=Date.parse('2026-12-23T12:00:00Z');
+ const token='synthetic-metrics';let now=Date.parse('2026-12-23T12:00:00Z');
  const server=http.createServer(createLabHandler({token,runtimeRoot:runtime,clock:()=>now}));
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const root='http://127.0.0.1:'+server.address().port;
  const call=async(route,body,status=200,headers={})=>{const r=await fetch(root+route,{method:'POST',headers:{Origin:root,'Content-Type':'application/json','x-lab-token':token,...headers},body:JSON.stringify(body)});const j=await r.json();assert.equal(r.status,status,JSON.stringify(j));return j};
@@ -47,10 +47,31 @@ test('manual observations are immutable, receipt-version scoped and never change
   assert.equal(next.observation.interactionRate,5);
   const list=await call('/api/workspace/metrics-list',ref);
   assert.equal(list.currentRevision,1);assert.equal(list.entries.length,2);assert.equal(list.entries[0].sampledAt,next.observation.sampledAt);
+  assert.equal(list.milestones.source,'user_reported');
+  assert.equal(list.milestones.publishedAt,base.publishedAt.replace('Z','.000Z'));
+  assert.deepEqual(list.milestones.windows.map(w=>[w.days,w.state,w.observation?.metrics.views??null]),[[1,'recorded',1200],[3,'recorded',2000],[7,'missed',null]]);
+  assert.equal(list.milestones.windows[0].observation.interactionRate,null);
+  now=Date.parse('2026-12-06T04:00:00Z');
+  assert.equal((await call('/api/workspace/metrics-list',ref)).milestones.windows[2].state,'waiting');
+  now=Date.parse('2026-12-08T00:00:00Z');
+  assert.equal((await call('/api/workspace/metrics-list',ref)).milestones.windows[2].state,'open');
+  now=Date.parse('2026-12-23T12:00:00Z');
+  // New observations outside a review window never stand in for missing data.
+  await call('/api/workspace/metrics',{...base,sampledAt:'2026-12-09T04:00:00Z',metrics:{...base.metrics,views:4300}},201);
+  const late=await call('/api/workspace/metrics-list',ref);
+  assert.equal(late.milestones.windows[2].state,'missed');
+  assert.equal(late.milestones.windows[2].observation,null);
+  // Nearest sample wins, with deterministic earlier sample as a tie break.
+  await call('/api/workspace/metrics',{...base,sampledAt:'2026-12-08T03:00:00Z',metrics:{...base.metrics,views:3900}},201);
+  await call('/api/workspace/metrics',{...base,sampledAt:'2026-12-08T05:00:00Z',metrics:{...base.metrics,views:4100}},201);
+  const complete=await call('/api/workspace/metrics-list',ref);
+  assert.equal(complete.milestones.windows[2].observation.metrics.views,3900);
+  assert.equal(complete.milestones.windows[2].observation.ageHours,167);
+
   await call('/api/workspace/receipt',{...ref,url:'https://www.douyin.com/video/987654321',confirm:true,correction:{expectedUrl:receipt.receipt.url,expectedRevision:1,reason:'replaced_post'}});
   await call('/api/workspace/metrics',nextSample,409);
   const after=await call('/api/workspace/metrics-list',ref);
-  assert.equal(after.currentRevision,2);assert.deepEqual(after.entries,[]);assert.equal(after.priorCount,2);
+  assert.equal(after.currentRevision,2);assert.deepEqual(after.entries,[]);assert.equal(after.priorCount,5);assert.equal(after.milestones,null);
   const state=await call('/api/workspace/distribution',{id,hash:p.hash});assert.ok(state.tasks.every(t=>t.state==='planned'));
   const db=new DatabaseSync(path.join(runtime,'hub.db'),{readOnly:true});try{assert.equal(db.prepare('SELECT count(*) AS n FROM samples').get().n,0)}finally{db.close()}
  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));if(path.dirname(path.resolve(runtime))===path.resolve(tmpdir())&&path.basename(runtime).startsWith('xuan-metrics-'))fs.rmSync(runtime,{recursive:true,force:true});}

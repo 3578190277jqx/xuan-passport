@@ -54,7 +54,7 @@ export function createLabHandler({token,demoOnly=false,runtimeRoot=resolveRuntim
      if(state.status==='registered')state.manualReceipts=readManualReceipts(receiptFile,body.id,body.hash);
      return send(200,state);
     }
-    if(req.url==='/api/workspace/metrics-list')return send(200,manualMetricsList(receiptFile,projectRoot,dbfile,body));
+    if(req.url==='/api/workspace/metrics-list')return send(200,manualMetricsList(receiptFile,projectRoot,dbfile,body,clock()));
     if(req.url==='/api/workspace/metrics'){const result=saveManualMetrics(receiptFile,projectRoot,dbfile,body,clock());return send(result.created?201:200,result);}
     if(req.url==='/api/workspace/receipt-history')return send(200,manualReceiptHistory(receiptFile,projectRoot,dbfile,body));
     if(req.url==='/api/workspace/receipt'){

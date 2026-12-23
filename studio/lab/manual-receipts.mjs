@@ -89,9 +89,27 @@ function isoTime(v){
  return new Date(ms).toISOString();
 }
 function hasMetrics(db){return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_observations'").get())}
-export function manualMetricsList(file,projectRoot,dbfile,input){
+// Manual review windows use actual sample ages, not a later count substituted for an earlier one.
+function reviewMilestones(db,id,hash,platform,revision,publishedAt,now){
+ const hour=3600000, start=Date.parse(publishedAt);
+ const iso=ms=>new Date(ms).toISOString();
+ const common='SELECT sampled_at,observation FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=? AND sampled_at>=? AND sampled_at<=?';
+ const earlier=db.prepare(common+' ORDER BY sampled_at DESC LIMIT 1');
+ const later=db.prepare(common+' ORDER BY sampled_at ASC LIMIT 1');
+ const windows=[[1,3],[3,6],[7,12]].map(([days,toleranceHours])=>{
+  const target=start+days*24*hour, from=target-toleranceHours*hour, to=target+toleranceHours*hour;
+  const prefix=[id,hash,platform,revision];
+  const a=earlier.get(...prefix,iso(from),iso(target));
+  const b=later.get(...prefix,iso(target),iso(to));
+  const best=!a?b:!b?a:target-Date.parse(a.sampled_at)<=Date.parse(b.sampled_at)-target?a:b;
+  const state=best?'recorded':now<from?'waiting':now<=to?'open':'missed';
+  return {days,toleranceHours,targetAt:iso(target),windowStart:iso(from),windowEnd:iso(to),state,observation:best?JSON.parse(best.observation):null};
+ });
+ return {source:'user_reported',publishedAt,windows};
+}
+export function manualMetricsList(file,projectRoot,dbfile,input,now=Date.now()){
  const {id,hash,platform}=metricRef(projectRoot,dbfile,input);
- const empty={currentRevision:null,entries:[],priorCount:0,total:0};
+ const empty={currentRevision:null,entries:[],priorCount:0,total:0,milestones:null};
  if(!fs.existsSync(file))return empty;
  const db=new DatabaseSync(file,{readOnly:true});
  try{
@@ -101,7 +119,8 @@ export function manualMetricsList(file,projectRoot,dbfile,input){
   if(!hasMetrics(db))return {...empty,currentRevision:receipt.revision};
   const [current,prior]=[db.prepare('SELECT COUNT(*) AS n FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=?').get(id,hash,platform,receipt.revision).n,db.prepare('SELECT COUNT(*) AS n FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision<>?').get(id,hash,platform,receipt.revision).n];
   const entries=db.prepare('SELECT observation FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=? ORDER BY sampled_at DESC LIMIT 100').all(id,hash,platform,receipt.revision).map(r=>JSON.parse(r.observation));
-  return {currentRevision:receipt.revision,entries,priorCount:prior,total:current};
+  const milestones=entries.length?reviewMilestones(db,id,hash,platform,receipt.revision,entries[0].publishedAt,now):null;
+  return {currentRevision:receipt.revision,entries,priorCount:prior,total:current,milestones};
  }finally{db.close()}
 }
 export function saveManualMetrics(file,projectRoot,dbfile,input,now=Date.now()){
