@@ -14,14 +14,14 @@ const token='ops-test';
 const brief={id:'scheduled-post',topic:'Synthetic tutorial',audience:'Students',goal:'Explain',facts:['Verified synthetic fact'],schedule:'2027-01-02T00:30:00+08:00'};
 const choices={douyin:0,xhs:0,bilibili:0},assets={video:'video.mp4',covers:{'3x4':'three.png','4x3':'four.png','16x9':'wide.jpg'}};
 test('board aggregates latest drafts and reviewed exports without creating databases; detects missing media, overdue work, platform issues and changed version',async()=>{
- const dir=fs.mkdtempSync(path.join(tmpdir(),'xuan-ops-')),config=makeConfig(dir,'a'.repeat(48)),dbfile=path.join(dir,'hub.db'),workspaceFile=path.join(dir,'drafts.db'),experimentFile=path.join(dir,'experiments.db');
- const server=http.createServer(createLabHandler({token,projectRoot:config.rootPath,dbfile,workspaceFile,experimentFile,clock:()=>Date.parse('2027-01-01T16:00:00Z')}));
+ const dir=fs.mkdtempSync(path.join(tmpdir(),'xuan-ops-')),config=makeConfig(dir,'a'.repeat(48)),dbfile=path.join(dir,'hub.db'),workspaceFile=path.join(dir,'drafts.db'),experimentFile=path.join(dir,'experiments.db'),receiptFile=path.join(dir,'receipts.db');
+ const server=http.createServer(createLabHandler({token,projectRoot:config.rootPath,dbfile,workspaceFile,experimentFile,receiptFile,clock:()=>Date.parse('2027-01-01T16:00:00Z')}));
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const root='http://127.0.0.1:'+server.address().port;
  const call=async(route,body,code=200)=>{const res=await fetch(root+route,{method:'POST',headers:{Origin:root,'Content-Type':'application/json','x-lab-token':token},body:JSON.stringify(body)});assert.equal(res.status,code);return res.json()};
  const board=()=>call('/api/operations/board',{days:7});
  try{
   let b=await board();assert.equal(b.today,'2027-01-02');assert.equal(b.rows.length,0);
-  for(const f of [dbfile,workspaceFile,experimentFile])assert.equal(fs.existsSync(f),false);
+  for(const f of [dbfile,workspaceFile,experimentFile,receiptFile])assert.equal(fs.existsSync(f),false);
   const old={...brief,id:'overdue-post',schedule:'2027-01-01T20:00:00+08:00'};
   await call('/api/workspace/save',{brief:old,draft:templateDraft(old),choices,assets,expectedRevision:0},201);
   const draft=templateDraft(brief),data={brief,draft,choices,assets};
@@ -33,6 +33,10 @@ test('board aggregates latest drafts and reviewed exports without creating datab
   await call('/api/export',{...data,hash:p.hash,mediaHash:p.media.hash,confirm:true},201);
   b=await board();assert.equal(b.rows.find(r=>r.id===brief.id).stage,'exported');
   await call('/api/register',{id:brief.id,hash:p.hash,confirm:true});
+  b=await board();assert.deepEqual(b.rows.find(r=>r.id===brief.id).manualReceiptProgress,{recorded:[],missing:['bilibili','douyin','xhs']});
+  await call('/api/workspace/receipt',{id:brief.id,hash:p.hash,platform:'bilibili',url:'https://www.bilibili.com/video/BV1xx411c7mD?synthetic=1',confirm:true},201);
+  b=await board();assert.deepEqual(b.rows.find(r=>r.id===brief.id).manualReceiptProgress,{recorded:['bilibili'],missing:['douyin','xhs']});assert.equal(b.summary.manualReceiptMissing,2);assert.equal(b.summary.manualReceiptRecorded,1);assert.ok(!JSON.stringify(b).includes('BV1xx411c7mD'));assert.ok(b.rows.find(r=>r.id===brief.id).tasks.every(t=>t.state!=='published'));
+  const receipts=new DatabaseSync(receiptFile);try{receipts.prepare('INSERT INTO manual_receipts VALUES (?,?,?,?,?)').run(brief.id,'f'.repeat(64),'douyin','https://www.douyin.com/video/12345678','2027-01-01');}finally{receipts.close()}
   const db=new DatabaseSync(dbfile);try{
    db.prepare("UPDATE tasks SET state='failed' WHERE episode_id=? AND platform='douyin'").run(brief.id);
    db.prepare("UPDATE tasks SET state='awaiting_user' WHERE episode_id=? AND platform='xhs'").run(brief.id);
@@ -40,7 +44,7 @@ test('board aggregates latest drafts and reviewed exports without creating datab
   draft.platforms.douyin.title='Edited after review';
   await call('/api/workspace/save',{...data,expectedRevision:1},201);
   b=await board();const r=b.rows.find(r=>r.id===brief.id);
-  assert.equal(r.stage,'registered');assert.equal(r.versionConflict,true);assert.equal(r.revision,2);
+  assert.equal(r.stage,'registered');assert.deepEqual(r.manualReceiptProgress,{recorded:['bilibili'],missing:['douyin','xhs']});assert.equal(r.versionConflict,true);assert.equal(r.revision,2);
   assert.ok(r.tasks.some(t=>t.state==='failed'));assert.ok(r.tasks.some(t=>t.state==='awaiting_user'));
   assert.equal(r.media.state,'needs_digest_check');
   const f=path.join(project,assets.video),original=fs.readFileSync(f),sameSize=Buffer.from(original);sameSize[0]^=1;fs.writeFileSync(f,sameSize);
@@ -55,6 +59,7 @@ test('board aggregates latest drafts and reviewed exports without creating datab
   assert.deepEqual(summary,{source:'live',total:2,drafts:1,exported:0,attention:2,platformAttention:2,overdue:1,reviewDue:0});
   assert.ok(!JSON.stringify(summary).includes('Synthetic'));
   assert.ok(!JSON.stringify(b).includes(dir));
+  fs.writeFileSync(receiptFile,'corrupt');b=await board();assert.ok(b.unavailableSources.includes('manual_receipts'));assert.equal(b.summary.manualReceiptMissing,null);assert.equal(b.rows.find(r=>r.id===brief.id).manualReceiptProgress,null);assert.equal(b.rows.find(r=>r.id===brief.id).stage,'registered');
  }finally{await new Promise(r=>server.close(r));fs.rmSync(dir,{recursive:true,force:true});}
 });
 test('demo board is synthetic and never exposes or creates local records',async()=>{

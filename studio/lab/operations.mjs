@@ -29,6 +29,20 @@ function experimentMap(file){
  });
  return {cards,results};
 }
+function receiptMap(file){
+ const out=new Map();
+ readDb(file,db=>{
+  if(tableExists(db,'manual_receipts'))for(const r of db.prepare('SELECT project_id,review_hash,platform FROM manual_receipts').all()){
+   const key=r.project_id+'|'+r.review_hash;
+   if(!out.has(key))out.set(key,new Set());
+   out.get(key).add(r.platform);
+  }
+ });
+ return out;
+}
+function receiptProgress(platforms,recorded){
+ return {recorded:platforms.filter(p=>recorded.has(p)),missing:platforms.filter(p=>!recorded.has(p))};
+}
 function projectIds(root,drafts){
  const ids=new Set(drafts.map(d=>d.id).filter(idOk));
  if(fs.existsSync(root))for(const e of fs.readdirSync(root,{withFileTypes:true})){
@@ -48,7 +62,7 @@ function reviewDue(brief,tasks,reviewHash,experiments,now){
  const due=pub+card.days*dayMs;
  return {state:now>=due?'due':'waiting_window',days:card.days,platform:card.platform,dueAt:new Date(due).toISOString()};
 }
-function rowFor(id,head,files,experiments,now){
+function rowFor(id,head,files,experiments,now,receipts){
  let latest=null,reviewed=null,tasks=[],stage='draft',media={state:'unchecked'},versionConflict=false,issue=null;
  try{if(head)latest=JSON.parse(head.payload);reviewed=readReviewed(files.projectRoot,id);
   if(reviewed){stage='exported';versionConflict=Boolean(head&&head.hash!==reviewed.receipt.reviewHash);
@@ -60,7 +74,8 @@ function rowFor(id,head,files,experiments,now){
  const schedule=b?.schedule??null,ms=Date.parse(schedule??''),day=Number.isFinite(ms)?dayKey(ms):null;
  const overdue=Number.isFinite(ms)&&now>ms&&!(stage==='registered'&&tasks.length>0&&tasks.every(t=>terminal.has(t.state)));
  const review=reviewDue(b,tasks,reviewed?.receipt.reviewHash,experiments,now);
- return {id,topic:b?.topic??head?.topic??id,revision:head?.revision??null,schedule,day,draftSchedule:versionConflict?latest?.brief.schedule??null:null,stage,media,tasks,overdue,versionConflict,issue,review,experimentLinked:Boolean(b?.experiment),experimentId:b?.experiment?.id??null};
+ const manualReceiptProgress=stage==='registered'&&receipts?receiptProgress(tasks.map(t=>t.platform),receipts.get(id+'|'+reviewed.receipt.reviewHash)??new Set()):null;
+ return {manualReceiptProgress,id,topic:b?.topic??head?.topic??id,revision:head?.revision??null,schedule,day,draftSchedule:versionConflict?latest?.brief.schedule??null:null,stage,media,tasks,overdue,versionConflict,issue,review,experimentLinked:Boolean(b?.experiment),experimentId:b?.experiment?.id??null};
 }
 function assemble(rows,now,days,source,unavailableSources=[]){
  const today=dayKey(now),last=dayKey(now+(days-1)*dayMs);
@@ -79,10 +94,10 @@ function assemble(rows,now,days,source,unavailableSources=[]){
  }
  const range=Array.from({length:days},(_,i)=>{const day=dayKey(now+i*dayMs),list=rows.filter(r=>r.day===day);return {day,ids:list.map(r=>r.id),count:list.length};});
  rows.sort((a,b)=>(b.flags.filter(f=>!['draft','register'].includes(f)).length-a.flags.filter(f=>!['draft','register'].includes(f)).length)||(a.schedule??'9999').localeCompare(b.schedule??'9999')||a.id.localeCompare(b.id));
- return {source,today,rangeEnd:last,days,checkedAt:new Date(now).toISOString(),unavailableSources,rows,calendar:range,summary:{total:rows.length,drafts:rows.filter(r=>r.stage==='draft').length,exported:rows.filter(r=>r.stage==='exported').length,registered:rows.filter(r=>r.stage==='registered').length,attention:rows.filter(r=>r.flags.some(f=>!['draft','register'].includes(f))).length,platformAttention:rows.reduce((n,r)=>n+r.tasks.filter(t=>attentionStates.has(t.state)).length,0),overdue:rows.filter(r=>r.overdue).length,reviewDue:rows.filter(r=>r.review?.state==='due').length}};
+ return {source,today,rangeEnd:last,days,checkedAt:new Date(now).toISOString(),unavailableSources,rows,calendar:range,summary:{total:rows.length,drafts:rows.filter(r=>r.stage==='draft').length,exported:rows.filter(r=>r.stage==='exported').length,registered:rows.filter(r=>r.stage==='registered').length,attention:rows.filter(r=>r.flags.some(f=>!['draft','register'].includes(f))).length,platformAttention:rows.reduce((n,r)=>n+r.tasks.filter(t=>attentionStates.has(t.state)).length,0),overdue:rows.filter(r=>r.overdue).length,reviewDue:rows.filter(r=>r.review?.state==='due').length,manualReceiptRecorded:unavailableSources.includes('manual_receipts')?null:rows.reduce((n,r)=>n+(r.manualReceiptProgress?.recorded.length??0),0),manualReceiptMissing:unavailableSources.includes('manual_receipts')?null:rows.reduce((n,r)=>n+(r.manualReceiptProgress?.missing.length??0),0)}};
 }
 function demoRows(now){
- const row=(id,topic,delta,stage,media,tasks,review=null)=>({id:'demo-'+id,topic,revision:1,schedule:new Date(now+delta*dayMs).toISOString(),day:dayKey(now+delta*dayMs),draftSchedule:null,stage,media:{state:media},tasks,overdue:delta<0&&tasks.some(t=>!terminal.has(t.state)),versionConflict:false,issue:null,review,experimentLinked:!!review});
+ const row=(id,topic,delta,stage,media,tasks,review=null)=>({id:'demo-'+id,topic,revision:1,schedule:new Date(now+delta*dayMs).toISOString(),day:dayKey(now+delta*dayMs),draftSchedule:null,stage,media:{state:media},tasks,overdue:delta<0&&tasks.some(t=>!terminal.has(t.state)),versionConflict:false,issue:null,review,experimentLinked:!!review,manualReceiptProgress:stage==='registered'?receiptProgress(tasks.map(t=>t.platform),new Set(['bilibili'])):null});
  return [row('draft','模拟：新选题',1,'draft','missing',[]),row('waiting','模拟：已审核待登记',0,'exported','needs_digest_check',[]),row('release','模拟：三平台分发',-1,'registered','needs_digest_check',[{platform:'douyin',state:'awaiting_user'},{platform:'xhs',state:'failed'},{platform:'bilibili',state:'published'}]),row('review','模拟：实验复盘',-3,'registered','needs_digest_check',[{platform:'douyin',state:'published'},{platform:'xhs',state:'published'},{platform:'bilibili',state:'published'}],{state:'due',days:1,platform:'douyin',dueAt:new Date(now-dayMs).toISOString()})];
 }
 export function operationsBoard(files,input,now=Date.now(),demoOnly=false){
@@ -93,6 +108,8 @@ export function operationsBoard(files,input,now=Date.now(),demoOnly=false){
  try{drafts=heads(files.workspaceFile)}catch{unavailable.push('drafts')}
  try{ids=projectIds(files.projectRoot,drafts)}catch{ids=drafts.map(d=>d.id).filter(idOk);unavailable.push('projects')}
  try{experiments=experimentMap(files.experimentFile)}catch{unavailable.push('experiments')}
+ let receipts=null;
+ if(files.receiptFile)try{receipts=receiptMap(files.receiptFile)}catch{unavailable.push('manual_receipts')}
  const map=new Map(drafts.map(d=>[d.id,d]));
- return assemble(ids.map(id=>rowFor(id,map.get(id),files,experiments,now)),now,days,'live',unavailable);
+ return assemble(ids.map(id=>rowFor(id,map.get(id),files,experiments,now,receipts)),now,days,'live',unavailable);
 }

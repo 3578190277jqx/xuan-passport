@@ -245,7 +245,7 @@ function drawManualReceipts(root,d){
     if(save.disabled||!check.checked||!distributionRef||demo)return;
     const ref=distributionRef;save.disabled=true;
     try{
-     await api('/api/workspace/receipt',{...ref,platform:task.platform,url:url.value,confirm:true});
+     await api('/api/workspace/receipt',{...ref,platform:task.platform,url:url.value,confirm:true});refreshOperations();
      if(ref!==distributionRef)return;
      await refreshDistribution();if(ref===distributionRef)status('exportstatus','已保存本人报告的公开链接，未核验发布状态。');
     }catch(e){if(ref===distributionRef){status('exportstatus',e.message,true);update();}}
@@ -344,8 +344,8 @@ function drawOperations(){
  const b=operations;
  $('opsSource').textContent=b.source==='demo'?'模拟数据':'本地数据 · 北京时间';
  const sum=$('opsSummary');sum.replaceChildren();
- for(const [key,label] of [['total','作品'],['drafts','草稿'],['exported','待登记'],['attention','需处理作品'],['platformAttention','平台待办'],['reviewDue','待复盘']]){
-  const el=node('div',undefined,'ops-metric');el.append(node('strong',String(b.summary[key])),node('span',label));sum.append(el);
+ for(const [key,label] of [['total','作品'],['drafts','草稿'],['exported','待登记'],['attention','需处理作品'],['platformAttention','平台待办'],['reviewDue','待复盘'],['manualReceiptRecorded','本人已报链接'],['manualReceiptMissing','待报链接']]){
+  const el=node('div',undefined,'ops-metric');el.append(node('strong',b.summary[key]===null?'未知':String(b.summary[key])),node('span',label));sum.append(el);
  }
  const calendar=$('opsCalendar');calendar.replaceChildren();
  for(const day of b.calendar){
@@ -354,7 +354,7 @@ function drawOperations(){
  }
  $('opsClearDay').disabled=!opsDay;
  const f=$('opsFilter').value;
- const rows=b.rows.filter(r=>(!opsDay||r.day===opsDay)&&(f==='all'||(f==='attention'&&r.flags.some(v=>!['draft','register'].includes(v)))||(f==='overdue'&&r.overdue)||(f==='review'&&r.review?.state==='due')||(f==='draft'&&r.stage==='draft')||(f==='register'&&r.stage==='exported')));
+ const rows=b.rows.filter(r=>(!opsDay||r.day===opsDay)&&(f==='all'||(f==='attention'&&r.flags.some(v=>!['draft','register'].includes(v)))||(f==='overdue'&&r.overdue)||(f==='review'&&r.review?.state==='due')||(f==='draft'&&r.stage==='draft')||(f==='register'&&r.stage==='exported')||(f==='receipts'&&r.manualReceiptProgress?.missing.length>0)));
  $('opsFilterNote').textContent=(opsDay?'日期 '+opsDay+' · ':'')+'共 '+rows.length+' 条 · 计划与实际发布有区别。';
  const root=$('opsRows');root.replaceChildren();
  if(!rows.length){root.append(node('p',b.source==='demo'?'此筛选下无模拟待办。':'此筛选下暂无记录。可保存草稿或登记已审核计划。','empty'));return;}
@@ -368,6 +368,10 @@ function drawOperations(){
   for(const tag of r.flags)tags.append(node('span',opsFlags[tag]||tag,['draft','register'].includes(tag)?'chip':'ops-alert'));
   if(tags.childElementCount)el.append(tags);
   if(r.tasks.length){const task=node('div',undefined,'ops-tags');for(const t of r.tasks)task.append(node('span',(names[t.platform]||t.platform)+' · '+(taskLabels[t.state]||'未知'),'chip'));el.append(task)}
+  if(r.stage==='registered'){
+   const p=r.manualReceiptProgress;
+   el.append(node('p',p?'人工链接（本人报告，未核验）：'+p.recorded.length+'/'+(p.recorded.length+p.missing.length)+(p.missing.length?' · 待报告 '+p.missing.map(x=>names[x]||x).join(' / '):' · 全部已报告'):'人工链接记录暂不可用','note'));
+  }
   if(r.review)el.append(node('p','实验复盘：'+(opsReview[r.review.state]||'待核')+(r.review.dueAt?' · '+new Date(r.review.dueAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}):''),'note'));
   if(b.source==='live'&&!demo){
    const actions=node('div',undefined,'ops-tags');

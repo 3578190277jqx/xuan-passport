@@ -36,7 +36,7 @@ export function createLabHandler({token,demoOnly=false,runtimeRoot=resolveRuntim
    let bytes=0,chunks=[];
    for await(const chunk of req){bytes+=chunk.length;if(bytes>131072){return send(413,{error:'Request too large'});}chunks.push(chunk);}
    const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
-   if(req.url==='/api/operations/board')return send(200,operationsBoard({projectRoot,dbfile,workspaceFile,experimentFile},body,clock(),demoOnly));
+   if(req.url==='/api/operations/board')return send(200,operationsBoard({projectRoot,dbfile,workspaceFile,experimentFile,receiptFile},body,clock(),demoOnly));
    if(req.url==='/api/assets/list'){
     if(demoOnly)return send(403,{error:'Demo cannot access local assets'});
     return send(200,catalogMedia(projectRoot,body.id));
