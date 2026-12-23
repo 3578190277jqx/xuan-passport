@@ -226,12 +226,44 @@ function drawCopyPackage(root,pack){
  root.append(section);
 }
 
+function drawManualReceipts(root,d){
+ if(d.status!=='registered')return;
+ const section=node('div',undefined,'copy-package');
+ section.append(node('h3','人工发布链接记录'),node('p','仅在你已亲自发布后登记作品的公开链接。记录是本人报告，未验证外部平台，不改变麦田任务状态，不自动访问、上传或发布。','note'));
+ for(const task of d.tasks){
+  const card=node('article',undefined,'variant');card.append(node('h3',names[task.platform]||task.platform));
+  const existing=(d.manualReceipts||[]).find(r=>r.platform===task.platform);
+  if(existing){
+   const label=node('label','本人已记录（未核验）','inputlabel'),input=node('textarea');input.readOnly=true;input.rows=2;input.value=existing.url;label.append(input);card.append(label,node('p',new Date(existing.recordedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' (UTC+8)','note'));
+  }else if(d.mediaVerified){
+   const label=node('label','公开作品链接','inputlabel'),url=node('input',undefined,'manual-receipt-url');url.type='url';url.placeholder='https://...';url.setAttribute('aria-label',(names[task.platform]||task.platform)+' 公开作品链接');label.append(url);
+   const consent=node('label','我已手动发布该作品，并确认链接对应当前审核版本','inputlabel'),check=node('input',undefined,'manual-receipt-confirm');check.type='checkbox';consent.append(check);
+   const save=node('button','记录链接','manual-receipt-save');save.type='button';save.disabled=true;
+   const update=()=>{save.disabled=!(url.value.trim()&&check.checked)};
+   url.addEventListener('input',update);check.addEventListener('change',update);
+   save.addEventListener('click',async()=>{
+    if(save.disabled||!check.checked||!distributionRef||demo)return;
+    const ref=distributionRef;save.disabled=true;
+    try{
+     await api('/api/workspace/receipt',{...ref,platform:task.platform,url:url.value,confirm:true});
+     if(ref!==distributionRef)return;
+     await refreshDistribution();if(ref===distributionRef)status('exportstatus','已保存本人报告的公开链接，未核验发布状态。');
+    }catch(e){if(ref===distributionRef){status('exportstatus',e.message,true);update();}}
+   });
+   card.append(label,consent,save);
+  }else card.append(node('p','素材摘要不匹配，暂不能添加新链接。','note'));
+  section.append(card);
+ }
+ root.append(section);
+}
+
 function drawDistribution(d){
  const root=$('distributionTasks');root.replaceChildren();
  if(d.status==='different_version'){root.textContent='登记计划属于其他版本，不能覆盖。';return;}
  if(d.status==='not_exported'){root.textContent='尚未导出本地计划。';return;}
  root.append(node('p',d.mediaVerified?'素材摘要与已审核版本相符':'旧版未验证素材或当前素材有变动','note'));
  drawCopyPackage(root,d.copyPackage);
+ drawManualReceipts(root,d);
  if(!d.tasks.length){root.append(node('p','已导出，尚未登记任务。'));return;}
  for(const t of d.tasks){
   root.append(node('div',(names[t.platform]||t.platform)+' · '+(taskLabels[t.state]||taskLabels.unknown)+(t.publishedAt?' · '+t.publishedAt:'')+(t.updatedAt?' （记录更新 '+t.updatedAt+'）':'')));

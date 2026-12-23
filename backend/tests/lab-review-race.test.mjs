@@ -18,7 +18,7 @@ function setup(){
  const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id)};
  const ctx=vm.createContext({document:{getElementById:el,querySelector:s=>s.startsWith('meta')?{content:s.includes('demo')?'false':'synthetic'}:el('main'),createElement:()=>new Element(),body:new Element()},Blob,URL:{createObjectURL:b=>{const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:u=>blobs.delete(u)},setTimeout:fn=>fn(),register:el('register'),queueMicrotask,MutationObserver:class{observe(){}},Option:class{},fetch:async(route,init)=>{
   const body=JSON.parse(init.body);
-  if(['/api/preview','/api/export','/api/register','/api/workspace/distribution'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true)=>resolve({ok,json:async()=>data})}));
+  if(['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true)=>resolve({ok,json:async()=>data})}));
   const data=route==='/api/experiments/list'?{cards:[]}:route==='/api/workspace/list'?{projects:[]}:{source:'live',summary:{},calendar:[],rows:[]};
   return {ok:true,json:async()=>data};
  }});
@@ -108,4 +108,21 @@ test('an edit while download verification is pending cannot save stale text',asy
  const flatten=e=>[e,...e.children.flatMap(flatten)],button=flatten(h.el('distributionTasks')).find(e=>e.className==='download-copy-package');assert.ok(button);
  const download=button.fire('click');const request=h.request('/api/workspace/distribution');await h.edit('different.mp4');request.resolve(result);await download;
  assert.equal(h.downloads.length,0);assert.equal(flatten(h.el('distributionTasks')).filter(e=>e.className==='download-copy-package').length,0);
+});
+
+test('manual receipt requires a user confirmation and does not restore after edit',async()=>{
+ const h=setup();await h.approve('receipt-review');
+ const done=h.el('export').fire('click');h.request('/api/export').resolve({projectId:'synthetic'});await new Promise(setImmediate);
+ const pack={reviewHash:'receipt-review',schedule:'2026-12-25T01:00:00.000Z',platforms:['douyin','xhs','bilibili'].map(platform=>({platform,title:platform,body:'text',tags:[],video:'video.mp4',covers:[]}))};
+ const state={status:'registered',mediaVerified:true,tasks:pack.platforms.map(p=>({platform:p.platform,state:'planned'})),copyPackage:pack,manualReceipts:[]};
+ h.request('/api/workspace/distribution').resolve(state);await done;
+ const flatten=e=>[e,...e.children.flatMap(flatten)],root=h.el('distributionTasks');
+ const nodes=flatten(root),url=nodes.find(e=>e.className==='manual-receipt-url'),check=nodes.find(e=>e.className==='manual-receipt-confirm'),save=nodes.find(e=>e.className==='manual-receipt-save');
+ assert.ok(url&&check&&save);assert.equal(save.disabled,true);
+ url.value='https://www.douyin.com/video/1234567890123456789';await url.fire('input');assert.equal(save.disabled,true);
+ check.checked=true;await check.fire('change');assert.equal(save.disabled,false);
+ const recording=save.fire('click'),req=h.request('/api/workspace/receipt');
+ assert.equal(req.body.confirm,true);assert.equal(req.body.hash,'receipt-review');assert.equal(req.body.platform,'douyin');
+ await h.edit('changed.mp4');req.resolve({receipt:{platform:'douyin',url:url.value,source:'user_reported'},created:true});await recording;
+ assert.equal(flatten(root).filter(e=>e.className==='manual-receipt-url').length,0);assert.equal(h.el('register').disabled,true);
 });

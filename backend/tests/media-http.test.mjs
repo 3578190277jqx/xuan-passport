@@ -61,6 +61,24 @@ test('media preflight rejects fake and wrong-ratio assets, then detects changed 
   const status=await call('/api/workspace/distribution',{id:brief.id,hash:p.hash});
   assert.equal(status.status,'registered');assert.equal(status.mediaVerified,true);assert.deepEqual(status.copyPackage,copy);
   assert.deepEqual(status.tasks.map(x=>x.state),['planned','planned','planned']);
+  // Creator-reported links are independent of the upstream task state and never fetched.
+  const receipt={id:brief.id,hash:p.hash,platform:'douyin',url:'https://www.douyin.com/video/1234567890123456789?tracking=private',confirm:true};
+  await call('/api/workspace/receipt',{...receipt,confirm:false},400);
+  await call('/api/workspace/receipt',{...receipt,platform:'xhs'},400);
+  await call('/api/workspace/receipt',{...receipt,url:'https://www.douyin.com.evil.example/video/1234567890123456789'},400);
+  await call('/api/workspace/receipt',{...receipt,url:'https://example.com@www.douyin.com/video/1234567890123456789'},400);
+  await call('/api/workspace/receipt',{...receipt,hash:'0'.repeat(64)},409);
+  assert.equal(fs.existsSync(path.join(runtime,'lab-manual-receipts.db')),false);
+  const saved=await call('/api/workspace/receipt',receipt,201);
+  assert.equal(saved.receipt.url,'https://www.douyin.com/video/1234567890123456789');assert.equal(saved.receipt.source,'user_reported');
+  const duplicate=await call('/api/workspace/receipt',receipt);assert.equal(duplicate.created,false);
+  await call('/api/workspace/receipt',{...receipt,url:'https://www.douyin.com/video/2222222222222222222'},409);
+  const withReceipt=await call('/api/workspace/distribution',{id:brief.id,hash:p.hash});
+  assert.deepEqual(withReceipt.manualReceipts,[saved.receipt]);assert.ok(withReceipt.tasks.every(t=>t.state==='planned'));
+  fs.appendFileSync(cover,'changed');
+  await call('/api/workspace/receipt',{...receipt,platform:'xhs',url:'https://www.xiaohongshu.com/explore/0123456789abcdef01234567'},409);
+  fs.writeFileSync(cover,valid);
+  const wrongVersion=await call('/api/workspace/distribution',{id:brief.id,hash:'0'.repeat(64)});assert.equal(wrongVersion.manualReceipts,undefined);
   const db=new DatabaseSync(path.join(runtime,'hub.db'));
   try{
    db.prepare('UPDATE tasks SET state=?,published_at=? WHERE episode_id=? AND platform=?').run('published','2027-01-01T04:00:00Z',brief.id,'douyin');
