@@ -7,7 +7,8 @@
 <section class="panel ops-board" aria-labelledby="ops-title">
  <div class="row"><div><h2 id="ops-title">运营中枢 / OPERATIONS</h2><p class="muted">以北京时间汇总最新草稿、已审核计划和麦田任务。只读，不自动发布。</p></div><span class="chip" id="opsSource">等待核对</span></div>
  <div id="opsSummary" class="ops-summary"></div>
- <div class="ops-controls"><label>日历范围<select id="opsDays"><option value="7">未来 7 天</option><option value="14">未来 14 天</option><option value="30">未来 30 天</option></select></label><label>待办筛选<select id="opsFilter"><option value="all">所有作品</option><option value="attention">需要处理</option><option value="overdue">计划已过期</option><option value="review">待复盘</option><option value="draft">草稿待审核</option><option value="register">待登记</option><option value="receipts">待报人工链接</option></select></label><button id="opsRefresh">刷新本地状态</button><button id="opsDemo">查看模拟示例</button></div>
+ <div class="ops-controls"><label>日历范围<select id="opsDays"><option value="7">未来 7 天</option><option value="14">未来 14 天</option><option value="30">未来 30 天</option></select></label><label>待办筛选<select id="opsFilter"><option value="all">所有作品</option><option value="attention">需要处理</option><option value="overdue">计划已过期</option><option value="review">待复盘</option><option value="draft">草稿待审核</option><option value="register">待登记</option><option value="receipts">待报人工链接</option></select></label><button id="opsRefresh">刷新本地状态</button><button id="opsDemo">查看模拟示例</button><button id="opsDownload" disabled>导出日历 CSV</button></div>
+ <p class="note">导出所选未来日期范围（全部作品，不含今天之前的计划），仅本地下载。</p><p id="opsExportStatus" class="status" role="status"></p>
  <div id="opsCalendar" class="ops-calendar" aria-label="北京时间计划日历"></div>
  <div class="row"><p class="note" id="opsFilterNote"></p><button id="opsClearDay" disabled>清除日期筛选</button></div>
  <div id="opsRows" class="ops-rows"></div><p id="opsStatus" class="status" role="status"></p>

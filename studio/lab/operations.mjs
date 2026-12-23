@@ -113,3 +113,20 @@ export function operationsBoard(files,input,now=Date.now(),demoOnly=false){
  const map=new Map(drafts.map(d=>[d.id,d]));
  return assemble(ids.map(id=>rowFor(id,map.get(id),files,experiments,now,receipts)),now,days,'live',unavailable);
 }
+
+function csvCell(value){
+ let s=String(value??'');
+ // Excel/Sheets should never evaluate untrusted project titles as formulas.
+ if(/^[\s\u0000-\u001f]*[=+@-]/u.test(s.normalize('NFKC'))||/^[\t\r\n]/u.test(s))s="'"+s;
+ return '"'+s.replaceAll('"','""')+'"';
+}
+export function calendarExport(files,input,now=Date.now(),demoOnly=false){
+ const b=operationsBoard(files,input,now,demoOnly);
+ if(b.unavailableSources.length)throw new WorkspaceError(409,'Some data sources are unavailable; refresh before exporting');
+ const header=['数据来源','检查时间 UTC','作品ID','作品名称','计划时间（北京时间）','阶段','抖音状态','小红书状态','B站状态','素材状态','风险标记','人工链接登记数（未验证）','人工链接待登记数','复盘状态'];
+ const stages={draft:'草稿',exported:'待登记',registered:'已登记',invalid:'异常'};
+ const taskState=(r,p)=>r.tasks.find(t=>t.platform===p)?.state??'未登记';
+ const rows=b.rows.filter(r=>r.day&&r.day>=b.today&&r.day<=b.rangeEnd).sort((a,z)=>Date.parse(a.schedule)-Date.parse(z.schedule)||a.id.localeCompare(z.id));
+ const data=rows.map(r=>[b.source==='demo'?'模拟':'本地快照',b.checkedAt,r.id,r.topic,new Date(Date.parse(r.schedule)+offset).toISOString().slice(0,19).replace('T',' '),stages[r.stage]??'未知',taskState(r,'douyin'),taskState(r,'xhs'),taskState(r,'bilibili'),r.media.state,r.flags.join('; '),r.manualReceiptProgress?.recorded.length??'未知',r.manualReceiptProgress?.missing.length??'未知',r.review?.state??'未关联']);
+ return {source:b.source,count:rows.length,filename:'xuan-calendar-'+b.source+'-'+b.today+'-'+b.days+'d.csv',csv:'\uFEFF'+[header,...data].map(row=>row.map(csvCell).join(',')).join('\r\n')+'\r\n'};
+}
