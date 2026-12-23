@@ -27,6 +27,7 @@ test('manual observations are immutable, receipt-version scoped and never change
   await call('/api/register',{id,hash:p.hash,confirm:true});
   const ref={id,hash:p.hash,platform:'douyin'},base={...ref,expectedRevision:1,publishedAt:'2026-12-01T04:00:00Z',sampledAt:'2026-12-02T04:00:00Z',metrics:{views:1200,likes:35,comments:10,favorites:null,shares:0},confirm:true};
   await call('/api/workspace/metrics',base,409);
+  await call('/api/workspace/publication-time',{...ref,expectedRevision:1,publishedAt:base.publishedAt,confirm:true},409);
   const receipt=await call('/api/workspace/receipt',{...ref,url:'https://www.douyin.com/video/123456789',confirm:true},201);
   await call('/api/workspace/metrics',{...base,confirm:false},400);
   await call('/api/workspace/metrics',{...base,metrics:{...base.metrics,likes:-1}},400);
@@ -36,6 +37,20 @@ test('manual observations are immutable, receipt-version scoped and never change
   await call('/api/workspace/metrics',base,403,{'x-lab-token':''});
   const board=()=>call('/api/operations/board',{days:7});
   let b=await board();let row=b.rows.find(r=>r.id===id);assert.deepEqual(row.manualReviews,[{platform:'douyin',source:'user_reported',publishedAt:null,windows:[]}]);assert.equal(b.summary.manualReviewUninitialized,1);assert.equal(b.summary.manualReviewOpen,0);
+  // Publication can establish review windows before any metrics have been collected.
+  const publication={...ref,expectedRevision:1,publishedAt:base.publishedAt,confirm:true};
+  await call('/api/workspace/publication-time',{...publication,confirm:false},400);
+  await call('/api/workspace/publication-time',{...publication,publishedAt:'2026-12-24T04:00:00Z'},400);
+  now=Date.parse('2026-12-02T04:00:00Z');
+  assert.equal((await call('/api/workspace/publication-time',publication,201)).created,true);
+  assert.equal((await call('/api/workspace/publication-time',publication)).created,false);
+  await call('/api/workspace/publication-time',{...publication,publishedAt:'2026-12-01T05:00:00Z'},409);
+  const setup=await call('/api/workspace/metrics-list',ref);
+  assert.equal(setup.total,0);assert.equal(setup.milestones.publishedAt,'2026-12-01T04:00:00.000Z');
+  assert.deepEqual(setup.milestones.windows.map(w=>w.state),['open','waiting','waiting']);
+  b=await board();assert.equal(b.summary.manualReviewOpen,1);assert.equal(b.summary.manualReviewUninitialized,0);
+  now=Date.parse('2026-12-23T12:00:00Z');
+  await call('/api/workspace/metrics',{...base,publishedAt:'2026-12-01T05:00:00Z'},409);
   const saved=await call('/api/workspace/metrics',base,201);
   assert.equal(saved.observation.source,'user_reported');
   assert.equal(saved.observation.metrics.favorites,null);
@@ -74,9 +89,17 @@ test('manual observations are immutable, receipt-version scoped and never change
 
   await call('/api/workspace/receipt',{...ref,url:'https://www.douyin.com/video/987654321',confirm:true,correction:{expectedUrl:receipt.receipt.url,expectedRevision:1,reason:'replaced_post'}});
   await call('/api/workspace/metrics',nextSample,409);
+  await call('/api/workspace/publication-time',publication,409);
   const after=await call('/api/workspace/metrics-list',ref);
   assert.equal(after.currentRevision,2);assert.deepEqual(after.entries,[]);assert.equal(after.priorCount,5);assert.equal(after.milestones,null);
   b=await board();assert.equal(b.summary.manualReviewUninitialized,1);assert.equal(b.summary.manualReviewMissed,0);assert.deepEqual(b.rows.find(r=>r.id===id).manualReviews[0].windows,[]);
+  // Compatibility: an observation entered without the new setup still establishes the time.
+  const v2={...base,expectedRevision:2};
+  await call('/api/workspace/metrics',v2,201);
+  const legacy=await call('/api/workspace/metrics-list',ref);
+  assert.equal(legacy.total,1);assert.equal(legacy.milestones.windows[0].state,'recorded');
+  assert.equal((await call('/api/workspace/publication-time',{...publication,expectedRevision:2})).created,false);
+  await call('/api/workspace/publication-time',{...publication,expectedRevision:2,publishedAt:'2026-12-01T05:00:00Z'},409);
   const state=await call('/api/workspace/distribution',{id,hash:p.hash});assert.ok(state.tasks.every(t=>t.state==='planned'));
   const db=new DatabaseSync(path.join(runtime,'hub.db'),{readOnly:true});try{assert.equal(db.prepare('SELECT count(*) AS n FROM samples').get().n,0)}finally{db.close()}
  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));if(path.dirname(path.resolve(runtime))===path.resolve(tmpdir())&&path.basename(runtime).startsWith('xuan-metrics-'))fs.rmSync(runtime,{recursive:true,force:true});}

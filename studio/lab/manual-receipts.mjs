@@ -89,18 +89,47 @@ function isoTime(v){
  return new Date(ms).toISOString();
 }
 function hasMetrics(db){return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_observations'").get())}
+function knownPublication(db,id,hash,platform,revision){
+ const explicit=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_publications'").get()
+  ?db.prepare('SELECT published_at FROM manual_publications WHERE project_id=? AND review_hash=? AND platform=? AND revision=?').get(id,hash,platform,revision)?.published_at:null;
+ if(explicit)return explicit;
+ const legacy=hasMetrics(db)?db.prepare('SELECT observation FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=? ORDER BY sampled_at DESC LIMIT 1').get(id,hash,platform,revision):null;
+ return legacy?JSON.parse(legacy.observation).publishedAt:null;
+}
+export function saveManualPublication(file,projectRoot,dbfile,input,now=Date.now()){
+ if(input?.confirm!==true)throw new WorkspaceError(400,'Explicit user confirmation required');
+ const {id,hash,platform}=metricRef(projectRoot,dbfile,input);
+ const publishedAt=isoTime(input.publishedAt),expectedRevision=input.expectedRevision;
+ if(!Number.isSafeInteger(expectedRevision)||expectedRevision<1||Date.parse(publishedAt)>now)throw new WorkspaceError(400,'Provide the current link revision and an actual past publication time');
+ if(!fs.existsSync(file))throw new WorkspaceError(409,'Record a public post link first');
+ const db=new DatabaseSync(file);
+ try{
+  db.exec('PRAGMA busy_timeout=4000; BEGIN IMMEDIATE;');
+  try{
+   const receipt=readRows(db,id,hash).find(r=>r.platform===platform);
+   if(!receipt||receipt.revision!==expectedRevision)throw new WorkspaceError(409,'Post link changed or missing; refresh before recording');
+   const known=knownPublication(db,id,hash,platform,receipt.revision);
+   if(known&&known!==publishedAt)throw new WorkspaceError(409,'Publication time differs from the recorded time for this link version');
+   if(known){db.exec('COMMIT');return {created:false,publishedAt}}
+   db.exec('CREATE TABLE IF NOT EXISTS manual_publications (project_id TEXT NOT NULL, review_hash TEXT NOT NULL, platform TEXT NOT NULL, revision INTEGER NOT NULL, published_at TEXT NOT NULL, PRIMARY KEY(project_id,review_hash,platform,revision))');
+   db.prepare('INSERT INTO manual_publications VALUES (?,?,?,?,?)').run(id,hash,platform,receipt.revision,publishedAt);
+   db.exec('COMMIT');return {created:true,publishedAt};
+  }catch(e){db.exec('ROLLBACK');throw e}
+ }finally{db.close()}
+}
 // Manual review windows use actual sample ages, not a later count substituted for an earlier one.
 function reviewMilestones(db,id,hash,platform,revision,publishedAt,now){
  const hour=3600000, start=Date.parse(publishedAt);
  const iso=ms=>new Date(ms).toISOString();
  const common='SELECT sampled_at,observation FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=? AND sampled_at>=? AND sampled_at<=?';
- const earlier=db.prepare(common+' ORDER BY sampled_at DESC LIMIT 1');
- const later=db.prepare(common+' ORDER BY sampled_at ASC LIMIT 1');
+ const available=hasMetrics(db);
+ const earlier=available?db.prepare(common+' ORDER BY sampled_at DESC LIMIT 1'):null;
+ const later=available?db.prepare(common+' ORDER BY sampled_at ASC LIMIT 1'):null;
  const windows=[[1,3],[3,6],[7,12]].map(([days,toleranceHours])=>{
   const target=start+days*24*hour, from=target-toleranceHours*hour, to=target+toleranceHours*hour;
   const prefix=[id,hash,platform,revision];
-  const a=earlier.get(...prefix,iso(from),iso(target));
-  const b=later.get(...prefix,iso(target),iso(to));
+  const a=earlier?.get(...prefix,iso(from),iso(target));
+  const b=later?.get(...prefix,iso(target),iso(to));
   const best=!a?b:!b?a:target-Date.parse(a.sampled_at)<=Date.parse(b.sampled_at)-target?a:b;
   const state=best?'recorded':now<from?'waiting':now<=to?'open':'missed';
   return {days,toleranceHours,targetAt:iso(target),windowStart:iso(from),windowEnd:iso(to),state,observation:best?JSON.parse(best.observation):null};
@@ -113,11 +142,9 @@ export function readManualReviewMap(db,now){
  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_receipts'").get())return map;
  const hasAudit=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_receipt_corrections'").get();
  const revision=hasAudit?'COALESCE((SELECT MAX(c.revision) FROM manual_receipt_corrections c WHERE c.project_id=r.project_id AND c.review_hash=r.review_hash AND c.platform=r.platform),1)':'1';
- const latest=hasMetrics(db)?db.prepare('SELECT observation FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=? ORDER BY sampled_at DESC LIMIT 1'):null;
  for(const r of db.prepare('SELECT project_id,review_hash,platform,'+revision+' AS revision FROM manual_receipts r ORDER BY platform').all()){
-  const entry=latest?.get(r.project_id,r.review_hash,r.platform,r.revision);
-  const publishedAt=entry?JSON.parse(entry.observation).publishedAt:null;
-  const milestones=entry?reviewMilestones(db,r.project_id,r.review_hash,r.platform,r.revision,publishedAt,now):null;
+  const publishedAt=knownPublication(db,r.project_id,r.review_hash,r.platform,r.revision);
+  const milestones=publishedAt?reviewMilestones(db,r.project_id,r.review_hash,r.platform,r.revision,publishedAt,now):null;
   const result={platform:r.platform,source:'user_reported',publishedAt,windows:milestones?milestones.windows.map(({observation,...window})=>window):[]};
   const key=r.project_id+'|'+r.review_hash;
   if(!map.has(key))map.set(key,[]);
@@ -134,10 +161,11 @@ export function manualMetricsList(file,projectRoot,dbfile,input,now=Date.now()){
   db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000; BEGIN;');
   const receipt=readRows(db,id,hash).find(r=>r.platform===platform);
   if(!receipt)return empty;
-  if(!hasMetrics(db))return {...empty,currentRevision:receipt.revision};
+  const publishedAt=knownPublication(db,id,hash,platform,receipt.revision);
+  const milestones=publishedAt?reviewMilestones(db,id,hash,platform,receipt.revision,publishedAt,now):null;
+  if(!hasMetrics(db))return {...empty,currentRevision:receipt.revision,milestones};
   const [current,prior]=[db.prepare('SELECT COUNT(*) AS n FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=?').get(id,hash,platform,receipt.revision).n,db.prepare('SELECT COUNT(*) AS n FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision<>?').get(id,hash,platform,receipt.revision).n];
   const entries=db.prepare('SELECT observation FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=? ORDER BY sampled_at DESC LIMIT 100').all(id,hash,platform,receipt.revision).map(r=>JSON.parse(r.observation));
-  const milestones=entries.length?reviewMilestones(db,id,hash,platform,receipt.revision,entries[0].publishedAt,now):null;
   return {currentRevision:receipt.revision,entries,priorCount:prior,total:current,milestones};
  }finally{db.close()}
 }
@@ -167,8 +195,8 @@ export function saveManualMetrics(file,projectRoot,dbfile,input,now=Date.now()){
     if(JSON.stringify(previous)!==JSON.stringify(observation))throw new WorkspaceError(409,'Observation at this time already exists; use a new actual sample time');
     db.exec('COMMIT');return {created:false,observation:previous};
    }
-   const earlier=db.prepare('SELECT observation FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=? LIMIT 1').get(id,hash,platform,receipt.revision);
-   if(earlier&&JSON.parse(earlier.observation).publishedAt!==publishedAt)throw new WorkspaceError(409,'Publication time differs from existing observations for this link version');
+   const known=knownPublication(db,id,hash,platform,receipt.revision);
+   if(known&&known!==publishedAt)throw new WorkspaceError(409,'Publication time differs from existing observations for this link version');
    db.prepare('INSERT INTO manual_observations VALUES (?,?,?,?,?,?)').run(id,hash,platform,receipt.revision,sampledAt,JSON.stringify(observation));
    db.exec('COMMIT');return {created:true,observation};
   }catch(e){db.exec('ROLLBACK');throw e}
