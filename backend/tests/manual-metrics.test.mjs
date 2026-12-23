@@ -116,6 +116,19 @@ test('manual observations are immutable, receipt-version scoped and never change
   assert.equal(comparison.comparable,true);assert.equal(comparison.before.observation.receiptRevision,2);
   assert.equal(comparison.before.observation.ageHours,24);assert.equal(comparison.after.observation.ageHours,26);
   assert.deepEqual(comparison.delta,{views:300,interactionRatePoints:null});assert.equal(comparison.before.observation.metrics.favorites,null);
+  const report=await call('/api/workspace/manual-compare-export',compare);
+  assert.equal(report.source,'user_reported');assert.equal(report.filename,'xuan-manual-comparison-douyin-D1.csv');
+  assert.ok(report.csv.startsWith('\uFEFF'));assert.ok(report.csv.includes('"user_reported"'));assert.ok(report.csv.includes('"24"'));assert.ok(report.csv.includes('"26"'));assert.ok(report.csv.includes('"300"'));
+  const csvRows=csv=>csv.slice(1).trimEnd().split('\r\n').map(line=>line.split(',').map(cell=>cell.slice(1,-1)));
+  const [header,baseline,peer,difference]=csvRows(report.csv);
+  assert.equal(header.length,22);assert.ok([baseline,peer,difference].every(row=>row.length===header.length));
+  assert.equal(baseline[10],'24');assert.equal(peer[10],'26');assert.equal(baseline[14],'unknown');assert.equal(difference[19],'300');assert.equal(difference[20],'unknown');
+  const reverse=await call('/api/workspace/manual-compare-export',{...compare,before:compare.after,after:compare.before});assert.equal(csvRows(reverse.csv).at(-1)[19],'-300');
+  assert.ok(report.csv.includes('"unknown"'));assert.ok(report.csv.includes('not independently verified'));assert.ok(!report.csv.includes('987654321'));assert.ok(!report.csv.includes('222222222'));
+  await call('/api/workspace/manual-compare-export',compare,403,{'x-lab-token':''});
+  const absent=await call('/api/workspace/manual-compare-export',{...compare,days:3});
+  assert.equal(absent.comparable,false);assert.ok(absent.csv.includes('missing_window'));assert.deepEqual(csvRows(absent.csv).at(-1).slice(19,21),['unknown','unknown']);
+
   assert.equal((await call('/api/workspace/manual-compare',{...compare,days:3})).comparable,false);
   await call('/api/workspace/manual-compare',{...compare,after:id},400);
   await call('/api/workspace/manual-compare',{...compare,platform:'invalid'},400);
@@ -126,6 +139,7 @@ test('manual observations are immutable, receipt-version scoped and never change
   await call('/api/workspace/metrics',{...base,...ref2,expectedRevision:2},201);
   const duplicate=await call('/api/workspace/manual-compare',compare);
   assert.equal(duplicate.comparable,false);assert.equal(duplicate.reason,'same_post');assert.equal(duplicate.delta,null);
+  const duplicateReport=await call('/api/workspace/manual-compare-export',compare);assert.equal(duplicateReport.comparable,false);assert.ok(duplicateReport.csv.includes('same_post'));assert.deepEqual(csvRows(duplicateReport.csv).at(-1).slice(19,21),['unknown','unknown']);assert.ok(!duplicateReport.csv.includes('987654321'));
 
   const state=await call('/api/workspace/distribution',{id,hash:p.hash});assert.ok(state.tasks.every(t=>t.state==='planned'));
   const db=new DatabaseSync(path.join(runtime,'hub.db'),{readOnly:true});try{assert.equal(db.prepare('SELECT count(*) AS n FROM samples').get().n,0)}finally{db.close()}

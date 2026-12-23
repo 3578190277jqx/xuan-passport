@@ -233,3 +233,23 @@ export function compareManualMetrics(file,projectRoot,dbfile,input,now=Date.now(
   return result(...rows,Boolean(receipts[0]&&receipts[1]&&receipts[0].url===receipts[1].url));
  }finally{db.close()}
 }
+
+function comparisonCell(value){
+ if(value===null||value===undefined)value='unknown';
+ let s=String(value);
+ if(typeof value!=='number'&&(/^[\s\u0000-\u001f]*[=+@-]/u.test(s.normalize('NFKC'))||/^[\t\r\n]/u.test(s)))s="'"+s;
+ return '"'+s.replaceAll('"','""')+'"';
+}
+export function manualComparisonExport(file,projectRoot,dbfile,input,now=Date.now()){
+ const comparison=compareManualMetrics(file,projectRoot,dbfile,input,now);
+ const {before,after,platform,days,comparable,reason,delta}=comparison;
+ const header=['source','checked_at_utc','platform','window_days','side','work_id','state','receipt_revision','published_at_utc','sampled_at_utc','actual_age_hours','views','likes','comments','favorites','shares','interaction_rate_percent','comparable','reason','views_difference_after_minus_before','interaction_rate_difference_pp','evidence_limit'];
+ const common=['user_reported',new Date(now).toISOString(),platform,days];
+ const limit='Manual observations; not independently verified; no causal conclusion';
+ const rows=[['baseline',before],['comparison',after]].map(([side,r])=>{
+  const o=r.observation,m=o?.metrics;
+  return [...common,side,r.id,r.state,o?.receiptRevision,o?.publishedAt,o?.sampledAt,o?.ageHours,m?.views,m?.likes,m?.comments,m?.favorites,m?.shares,o?.interactionRate,comparable,reason??'none','','',limit];
+ });
+ rows.push([...common,'difference','','',null,null,null,null,null,null,null,null,null,null,comparable,reason??'none',delta?.views,delta?.interactionRatePoints,limit]);
+ return {source:'user_reported',comparable,comparison,filename:'xuan-manual-comparison-'+platform+'-D'+days+'.csv',csv:'\uFEFF'+[header,...rows].map(row=>row.map(comparisonCell).join(',')).join('\r\n')+'\r\n'};
+}

@@ -9,7 +9,7 @@ import {registerPlan,distributionStatus} from './registration.mjs';
 import {workspaceRequest,WorkspaceError} from './workspace.mjs';
 import {preflightMedia,catalogMedia} from './media.mjs';
 import {operationsBoard,calendarExport} from './operations.mjs';
-import {readManualReceipts,saveManualReceipt,manualReceiptHistory,manualMetricsList,saveManualMetrics,saveManualPublication,compareManualMetrics} from './manual-receipts.mjs';
+import {readManualReceipts,saveManualReceipt,manualReceiptHistory,manualMetricsList,saveManualMetrics,saveManualPublication,compareManualMetrics,manualComparisonExport} from './manual-receipts.mjs';
 import {experimentRequest,resolveExperiment,assertExperimentSelection} from './experiments.mjs';
 import {resolveRuntime} from '../policy.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url));
@@ -31,7 +31,7 @@ export function createLabHandler({token,demoOnly=false,runtimeRoot=resolveRuntim
     if(req.url==='/')data=data.replace('__LAB_TOKEN__',token).replace('__DEMO_MODE__',String(demoOnly));
     res.writeHead(200,{'Content-Type':type});return res.end(data);
    }
-   if(req.method!=='POST'||!['/api/draft','/api/preview','/api/export','/api/register','/api/compare','/api/workspace/list','/api/workspace/load','/api/workspace/save','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/receipt-history','/api/workspace/metrics','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/experiments/list','/api/experiments/capture','/api/experiments/evaluate','/api/operations/board','/api/operations/export','/api/assets/list'].includes(req.url))return send(404,{error:'Not found'});
+   if(req.method!=='POST'||!['/api/draft','/api/preview','/api/export','/api/register','/api/compare','/api/workspace/list','/api/workspace/load','/api/workspace/save','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/receipt-history','/api/workspace/metrics','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/manual-compare-export','/api/workspace/publication-time','/api/experiments/list','/api/experiments/capture','/api/experiments/evaluate','/api/operations/board','/api/operations/export','/api/assets/list'].includes(req.url))return send(404,{error:'Not found'});
    if(req.headers.origin!=='http://'+host||!eq(req.headers['x-lab-token'],token)||!(req.headers['content-type']||'').startsWith('application/json'))return send(403,{error:'Local session required'});
    let bytes=0,chunks=[];
    for await(const chunk of req){bytes+=chunk.length;if(bytes>131072){return send(413,{error:'Request too large'});}chunks.push(chunk);}
@@ -55,6 +55,7 @@ export function createLabHandler({token,demoOnly=false,runtimeRoot=resolveRuntim
      return send(200,state);
     }
     if(req.url==='/api/workspace/publication-time'){const result=saveManualPublication(receiptFile,projectRoot,dbfile,body,clock());return send(result.created?201:200,result);}
+    if(req.url==='/api/workspace/manual-compare-export')return send(200,manualComparisonExport(receiptFile,projectRoot,dbfile,body,clock()));
     if(req.url==='/api/workspace/manual-compare')return send(200,compareManualMetrics(receiptFile,projectRoot,dbfile,body,clock()));
     if(req.url==='/api/workspace/metrics-list')return send(200,manualMetricsList(receiptFile,projectRoot,dbfile,body,clock()));
     if(req.url==='/api/workspace/metrics'){const result=saveManualMetrics(receiptFile,projectRoot,dbfile,body,clock());return send(result.created?201:200,result);}

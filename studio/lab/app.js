@@ -591,9 +591,11 @@ $('assetScan').addEventListener('click',async()=>{
 $('id').addEventListener('input',clearAssetCatalog);
 clearAssetCatalog();
 
-let manualCompareSeq=0;
+let manualCompareSeq=0,manualReportReady=false,manualExportBusy=false;
+const manualCompareInput=()=>({before:$('manualBefore').value.trim(),after:$('manualAfter').value.trim(),platform:$('manualPlatform').value,days:Number($('manualDays').value)});
+function manualExportState(ready){manualReportReady=ready;$('manualCompareExport').disabled=demo||!ready||manualExportBusy;}
 const manualCompareFields=['manualBefore','manualAfter','manualPlatform','manualDays'];
-function invalidateManualComparison(){manualCompareSeq++;$('manualComparison').textContent='条件已更改，请重新对比。';$('manualCompare').disabled=demo;}
+function invalidateManualComparison(){manualCompareSeq++;manualExportState(false);$('manualExportStatus').textContent='';$('manualComparison').textContent='条件已更改，请重新对比。';$('manualCompare').disabled=demo;}
 function selectManualComparison(id,platform,days,field){
  if(demo||operations?.source!=='live')return;
  const other=field==='manualBefore'?'manualAfter':'manualBefore';
@@ -606,16 +608,35 @@ function selectManualComparison(id,platform,days,field){
 for(const key of manualCompareFields)$(key).addEventListener('input',invalidateManualComparison);
 $('manualCompare').disabled=demo;
 $('manualCompare').addEventListener('click',async()=>{
- const seq=++manualCompareSeq,out=$('manualComparison');out.textContent='正在核对人工记录……';$('manualCompare').disabled=true;
+ const seq=++manualCompareSeq,out=$('manualComparison');manualExportState(false);$('manualExportStatus').textContent='';out.textContent='正在核对人工记录……';$('manualCompare').disabled=true;
  try{
-  const r=await api('/api/workspace/manual-compare',{before:$('manualBefore').value.trim(),after:$('manualAfter').value.trim(),platform:$('manualPlatform').value,days:Number($('manualDays').value)});
+  const r=await api('/api/workspace/manual-compare',manualCompareInput());
   if(seq!==manualCompareSeq)return;
+  drawManualComparison(r);manualExportState(true);
+ }catch(e){if(seq===manualCompareSeq)out.textContent='对比失败：'+e.message}
+ finally{if(seq===manualCompareSeq)$('manualCompare').disabled=demo}
+});
+
+function drawManualComparison(r){const out=$('manualComparison');
   out.replaceChildren(node('p',names[r.platform]+' · D'+r.days+' · 本人记录，未核验'));
   for(const side of [r.before,r.after]){
    const o=side.observation;
    out.append(node('p',side.id+' · '+(o?'实际 '+o.ageHours.toFixed(1)+' 小时 · 播放 '+o.metrics.views+' · 互动率 '+(o.interactionRate===null?'未知':o.interactionRate+'%'):({missing_link:'未记录链接',uninitialized:'未录入发布时间',waiting:'等待窗口',open:'窗口开放，未记录',missed:'已错过窗口'}[side.state]||'暂无数据'))));
   }
   out.append(node('p',r.comparable?'播放差值 '+r.delta.views+' · 互动率差值 '+(r.delta.interactionRatePoints===null?'未知':r.delta.interactionRatePoints+' pp')+'。仅描述差异，不代表因果。':r.reason==='same_post'?'两个作品指向同一帖子，不比较。':'缺少同龄记录，不计算差值。'));
- }catch(e){if(seq===manualCompareSeq)out.textContent='对比失败：'+e.message}
- finally{if(seq===manualCompareSeq)$('manualCompare').disabled=demo}
+}
+
+$('manualCompareExport').addEventListener('click',async()=>{
+ if(demo||!manualReportReady||manualExportBusy)return;
+ const seq=manualCompareSeq,input=manualCompareInput();manualExportBusy=true;manualExportState(true);
+ try{
+  const report=await api('/api/workspace/manual-compare-export',input);
+  if(seq!==manualCompareSeq)return;
+  drawManualComparison(report.comparison);
+  const url=URL.createObjectURL(new Blob([report.csv],{type:'text/csv;charset=utf-8'})),link=node('a');
+  link.href=url;link.download=report.filename;document.body.append(link);
+  try{link.click()}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+  status('manualExportStatus','已导出人工复盘记录；非平台核验数据。');
+ }catch(e){if(seq===manualCompareSeq){status('manualExportStatus',e.message,true);manualExportState(false)}}
+ finally{manualExportBusy=false;manualExportState(manualReportReady)}
 });
