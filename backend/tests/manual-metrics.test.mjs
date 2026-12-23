@@ -34,6 +34,8 @@ test('manual observations are immutable, receipt-version scoped and never change
   await call('/api/workspace/metrics',{...base,sampledAt:'2026-12-24T04:00:00Z'},400);
   await call('/api/workspace/metrics',{...base,publishedAt:'2026-12-01T04:00:00'},400);
   await call('/api/workspace/metrics',base,403,{'x-lab-token':''});
+  const board=()=>call('/api/operations/board',{days:7});
+  let b=await board();let row=b.rows.find(r=>r.id===id);assert.deepEqual(row.manualReviews,[{platform:'douyin',source:'user_reported',publishedAt:null,windows:[]}]);assert.equal(b.summary.manualReviewUninitialized,1);assert.equal(b.summary.manualReviewOpen,0);
   const saved=await call('/api/workspace/metrics',base,201);
   assert.equal(saved.observation.source,'user_reported');
   assert.equal(saved.observation.metrics.favorites,null);
@@ -51,10 +53,12 @@ test('manual observations are immutable, receipt-version scoped and never change
   assert.equal(list.milestones.publishedAt,base.publishedAt.replace('Z','.000Z'));
   assert.deepEqual(list.milestones.windows.map(w=>[w.days,w.state,w.observation?.metrics.views??null]),[[1,'recorded',1200],[3,'recorded',2000],[7,'missed',null]]);
   assert.equal(list.milestones.windows[0].observation.interactionRate,null);
+  b=await board();row=b.rows.find(r=>r.id===id);assert.deepEqual(row.manualReviews[0].windows.map(w=>[w.days,w.state]),[[1,'recorded'],[3,'recorded'],[7,'missed']]);assert.equal(b.summary.manualReviewMissed,1);assert.equal(b.summary.manualReviewUninitialized,0);assert.equal(b.summary.reviewDue,0);assert.ok(!JSON.stringify(b).includes('123456789'));assert.ok(!JSON.stringify(row.manualReviews).includes('metrics'));
   now=Date.parse('2026-12-06T04:00:00Z');
   assert.equal((await call('/api/workspace/metrics-list',ref)).milestones.windows[2].state,'waiting');
   now=Date.parse('2026-12-08T00:00:00Z');
   assert.equal((await call('/api/workspace/metrics-list',ref)).milestones.windows[2].state,'open');
+  b=await board();assert.equal(b.summary.manualReviewOpen,1);assert.equal(b.summary.manualReviewMissed,0);
   now=Date.parse('2026-12-23T12:00:00Z');
   // New observations outside a review window never stand in for missing data.
   await call('/api/workspace/metrics',{...base,sampledAt:'2026-12-09T04:00:00Z',metrics:{...base.metrics,views:4300}},201);
@@ -72,6 +76,7 @@ test('manual observations are immutable, receipt-version scoped and never change
   await call('/api/workspace/metrics',nextSample,409);
   const after=await call('/api/workspace/metrics-list',ref);
   assert.equal(after.currentRevision,2);assert.deepEqual(after.entries,[]);assert.equal(after.priorCount,5);assert.equal(after.milestones,null);
+  b=await board();assert.equal(b.summary.manualReviewUninitialized,1);assert.equal(b.summary.manualReviewMissed,0);assert.deepEqual(b.rows.find(r=>r.id===id).manualReviews[0].windows,[]);
   const state=await call('/api/workspace/distribution',{id,hash:p.hash});assert.ok(state.tasks.every(t=>t.state==='planned'));
   const db=new DatabaseSync(path.join(runtime,'hub.db'),{readOnly:true});try{assert.equal(db.prepare('SELECT count(*) AS n FROM samples').get().n,0)}finally{db.close()}
  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));if(path.dirname(path.resolve(runtime))===path.resolve(tmpdir())&&path.basename(runtime).startsWith('xuan-metrics-'))fs.rmSync(runtime,{recursive:true,force:true});}

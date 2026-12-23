@@ -64,7 +64,7 @@ test('board aggregates latest drafts and reviewed exports without creating datab
   assert.deepEqual(summary,{source:'live',total:2,drafts:1,exported:0,attention:2,platformAttention:2,overdue:1,reviewDue:0});
   assert.ok(!JSON.stringify(summary).includes('Synthetic'));
   assert.ok(!JSON.stringify(b).includes(dir));
-  fs.writeFileSync(receiptFile,'corrupt');b=await board();assert.ok(b.unavailableSources.includes('manual_receipts'));assert.equal(b.summary.manualReceiptMissing,null);assert.equal(b.rows.find(r=>r.id===brief.id).manualReceiptProgress,null);assert.equal(b.rows.find(r=>r.id===brief.id).stage,'registered');
+  fs.writeFileSync(receiptFile,'corrupt');b=await board();assert.ok(b.unavailableSources.includes('manual_receipts'));assert.equal(b.summary.manualReceiptMissing,null);assert.equal(b.summary.manualReviewOpen,null);assert.equal(b.summary.manualReviewMissed,null);assert.equal(b.summary.manualReviewUninitialized,null);assert.equal(b.rows.find(r=>r.id===brief.id).manualReviews,null);assert.equal(b.rows.find(r=>r.id===brief.id).manualReceiptProgress,null);assert.equal(b.rows.find(r=>r.id===brief.id).stage,'registered');
   await call('/api/operations/export',{days:7},409);
  }finally{await new Promise(r=>server.close(r));fs.rmSync(dir,{recursive:true,force:true});}
 });

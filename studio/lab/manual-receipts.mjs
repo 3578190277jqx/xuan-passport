@@ -107,6 +107,24 @@ function reviewMilestones(db,id,hash,platform,revision,publishedAt,now){
  });
  return {source:'user_reported',publishedAt,windows};
 }
+// The operations board needs only milestones and status, never stored links or counts.
+export function readManualReviewMap(db,now){
+ const map=new Map();
+ if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_receipts'").get())return map;
+ const hasAudit=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_receipt_corrections'").get();
+ const revision=hasAudit?'COALESCE((SELECT MAX(c.revision) FROM manual_receipt_corrections c WHERE c.project_id=r.project_id AND c.review_hash=r.review_hash AND c.platform=r.platform),1)':'1';
+ const latest=hasMetrics(db)?db.prepare('SELECT observation FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=? ORDER BY sampled_at DESC LIMIT 1'):null;
+ for(const r of db.prepare('SELECT project_id,review_hash,platform,'+revision+' AS revision FROM manual_receipts r ORDER BY platform').all()){
+  const entry=latest?.get(r.project_id,r.review_hash,r.platform,r.revision);
+  const publishedAt=entry?JSON.parse(entry.observation).publishedAt:null;
+  const milestones=entry?reviewMilestones(db,r.project_id,r.review_hash,r.platform,r.revision,publishedAt,now):null;
+  const result={platform:r.platform,source:'user_reported',publishedAt,windows:milestones?milestones.windows.map(({observation,...window})=>window):[]};
+  const key=r.project_id+'|'+r.review_hash;
+  if(!map.has(key))map.set(key,[]);
+  map.get(key).push(result);
+ }
+ return map;
+}
 export function manualMetricsList(file,projectRoot,dbfile,input,now=Date.now()){
  const {id,hash,platform}=metricRef(projectRoot,dbfile,input);
  const empty={currentRevision:null,entries:[],priorCount:0,total:0,milestones:null};
