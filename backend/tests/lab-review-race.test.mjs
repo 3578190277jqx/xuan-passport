@@ -189,3 +189,15 @@ test('operations action download uses explicit scope and ignores a response afte
  const next=h.el('opsDownload').fire('click');h.request('/api/operations/export').resolve({source:'live',scope:'actions',count:3,csv:'new',filename:'xuan-actions.csv'});await next;
  assert.equal(h.downloads.length,1);assert.equal(h.downloads[0].filename,'xuan-actions.csv');assert.equal(await h.downloads[0].blob.text(),'new');
 });
+
+test('export carries the saved revision that was reviewed, not a later local save',async()=>{
+ const h=setup();vm.runInContext("loadedProject='synthetic';headRevision=3;",h.ctx);
+ const preview=h.el('preview').fire('click'),req=h.request('/api/preview');
+ assert.equal(req.body.expectedRevision,3);
+ req.resolve({hash:'review-v3',media:{ok:true,hash:'media-v3'},warnings:[]});await preview;
+ h.el('confirmed').checked=true;await h.el('confirmed').fire('change');
+ vm.runInContext("headRevision=4;",h.ctx);
+ const done=h.el('export').fire('click'),exportReq=h.request('/api/export');
+ assert.equal(exportReq.body.expectedRevision,3);
+ exportReq.resolve({error:'Draft changed'},false);await done;
+});

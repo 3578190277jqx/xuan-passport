@@ -47,26 +47,34 @@ function assertUnreviewed(id,targets){
  assertNotRegistered(id,targets);
 }
 const archiveRow=(db,id)=>db.prepare('SELECT revision,archived_at AS archivedAt FROM archived_drafts WHERE id=?').get(id);
-export function assertActiveWorkspace(file,id){
+function assertReviewRevision(head,expected){
+ if(!validRevision(expected,0))throw new WorkspaceError(400,'Invalid expected draft revision');
+ if((head?.revision??0)!==expected)throw new WorkspaceError(409,'Draft changed in another session. Reload the latest draft and review again.');
+}
+export function assertActiveWorkspace(file,id,expected=0){
  projectId(id);
- if(!fs.existsSync(file))return;
+ if(!fs.existsSync(file)){assertReviewRevision(null,expected);return;}
  const db=new DatabaseSync(file,{readOnly:true});
  try{
-  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='archived_drafts'").get())return;
-  const a=archiveRow(db,id);
-  if(a&&latest(db,id)?.revision===a.revision)throw new WorkspaceError(409,'Draft is archived; restore it before editing or review');
+  db.exec('BEGIN');
+  const hasRevisions=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='revisions'").get();
+  const head=hasRevisions?latest(db,id):null;
+  const a=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='archived_drafts'").get()?archiveRow(db,id):null;
+  if(a&&head?.revision===a.revision)throw new WorkspaceError(409,'Draft is archived; restore it before editing or review');
+  assertReviewRevision(head,expected);
  }finally{db.close()}
 }
 // Hold the same SQLite writer lock used by archive/save until the synchronous
 // export or registration completes. A second Lab instance must not archive
 // a draft between the active check and creation of its reviewed plan.
-export function withActiveWorkspace(file,id,fn){
+export function withActiveWorkspace(file,id,fn,expected){
  projectId(id);
  return withDb(file,db=>{
   db.exec('BEGIN IMMEDIATE');
   try{
-   const a=archiveRow(db,id);
-   if(a&&latest(db,id)?.revision===a.revision)throw new WorkspaceError(409,'Draft is archived; restore it before editing or review');
+   const a=archiveRow(db,id),head=latest(db,id);
+   if(a&&head?.revision===a.revision)throw new WorkspaceError(409,'Draft is archived; restore it before editing or review');
+   if(expected!==undefined)assertReviewRevision(head,expected);
    const result=fn();
    db.exec('COMMIT');return result;
   }catch(e){db.exec('ROLLBACK');throw e}

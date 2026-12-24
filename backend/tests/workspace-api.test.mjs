@@ -199,7 +199,7 @@ test('export waits for an in-flight archive transaction on a separate SQLite con
   await post('/api/workspace/save',{...data,expectedRevision:0},201);
   const project=path.join(dir,'projects',brief.id);
   fs.mkdirSync(project,{recursive:true});makeMedia(project,assets);
-  const pv=await post('/api/preview',data);assert.equal(pv.media.ok,true);
+  const pv=await post('/api/preview',{...data,expectedRevision:1});assert.equal(pv.media.ok,true);
   const worker=new Worker(`
    const {parentPort,workerData}=require('node:worker_threads');
    const {DatabaseSync}=require('node:sqlite');
@@ -212,10 +212,32 @@ test('export waits for an in-flight archive transaction on a separate SQLite con
   const exited=once(worker,'exit');
   try{
    const [ready]=await once(worker,'message');assert.equal(ready,'locked');
-   await post('/api/export',{...data,hash:pv.hash,mediaHash:pv.media.hash,confirm:true},409);
+   await post('/api/export',{...data,expectedRevision:1,hash:pv.hash,mediaHash:pv.media.hash,confirm:true},409);
    assert.equal(fs.existsSync(path.join(project,'publish.json')),false);
    assert.equal(fs.existsSync(path.join(project,'xuan-review.json')),false);
    assert.equal((await post('/api/workspace/list',{archived:true})).projects.length,1);
   }finally{await exited;}
+ });
+});
+
+test('stale saved revision cannot preview or export an older tab after another tab saves',async()=>{
+ await fixture(false,async({post,dir})=>{
+  const {draft}=await post('/api/draft',{brief,mode:'template'}),data={brief,draft,choices,assets};
+  await post('/api/workspace/save',{...data,expectedRevision:0},201);
+  const project=path.join(dir,'projects',brief.id);
+  fs.mkdirSync(project,{recursive:true});makeMedia(project,assets);
+  const review=await post('/api/preview',{...data,expectedRevision:1});
+  assert.equal(review.media.ok,true);
+  const newer=structuredClone(data);newer.draft.platforms.douyin.title='Newer saved title';
+  await post('/api/workspace/save',{...newer,expectedRevision:1},201);
+  await post('/api/export',{...data,expectedRevision:1,hash:review.hash,mediaHash:review.media.hash,confirm:true},409);
+  assert.equal(fs.existsSync(path.join(project,'publish.json')),false);
+  assert.equal(fs.existsSync(path.join(project,'xuan-review.json')),false);
+  await post('/api/preview',{...data,expectedRevision:1},409);
+  await post('/api/preview',data,409);
+  await post('/api/preview',{...newer,expectedRevision:null},400);
+  await post('/api/export',{...data,hash:review.hash,mediaHash:review.media.hash,confirm:true},409);
+  const latest=await post('/api/preview',{...newer,expectedRevision:2});
+  await post('/api/export',{...newer,expectedRevision:2,hash:latest.hash,mediaHash:latest.media.hash,confirm:true},201);
  });
 });

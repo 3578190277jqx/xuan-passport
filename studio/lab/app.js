@@ -9,8 +9,8 @@ const api=async(route,body)=>{
 function status(id,msg,error=false){$(id).textContent=msg;$(id).classList.toggle('error',error)}
 function currentBrief(){return {id:$('id').value,topic:$('topic').value,audience:$('audience').value,goal:$('goal').value,facts:$('facts').value.split('\n').map(s=>s.trim()).filter(Boolean),schedule:$('schedule').value+':00+08:00',...(activeExperiment?{experiment:activeExperiment}:{})}}
 const assets=()=>({video:$('video').value,covers:{'3x4':$('cover3').value,'4x3':$('cover4').value,'16x9':$('cover16').value}});
-let reviewEpoch=0,previewRequest=0;
-function resetApproval(){reviewEpoch++;mediaHash=null;distributionRef=null;$('refreshDistribution').disabled=true;$('distributionTasks').textContent='未核对当前版本的分发任务。';$('mediaReport').textContent='锁定文案时检查实际视频、封面和文件摘要。';exportedId=null;exportedHash=null;register.disabled=true;hash=null;$('confirmed').checked=false;$('confirmed').disabled=true;$('export').disabled=true;status('exportstatus','');}
+let reviewEpoch=0,previewRequest=0,reviewRevision=null;
+function resetApproval(){reviewEpoch++;reviewRevision=null;mediaHash=null;distributionRef=null;$('refreshDistribution').disabled=true;$('distributionTasks').textContent='未核对当前版本的分发任务。';$('mediaReport').textContent='锁定文案时检查实际视频、封面和文件摘要。';exportedId=null;exportedHash=null;register.disabled=true;hash=null;$('confirmed').checked=false;$('confirmed').disabled=true;$('export').disabled=true;status('exportstatus','');}
 function node(tag,txt,cls){const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e}
 function drawDraft(){
  const root=$('variants');root.className='variantgrid';root.replaceChildren();
@@ -38,13 +38,13 @@ $('generate').addEventListener('click',async()=>{
 });
 const payload=()=>({brief,draft,choices,assets:assets()});
 $('preview').addEventListener('click',async()=>{
- if(!draft)return;resetApproval();const epoch=reviewEpoch,request=++previewRequest,snapshot=JSON.stringify(payload());$('preview').disabled=true;
- try{const r=await api('/api/preview',JSON.parse(snapshot));if(epoch!==reviewEpoch)return;if(snapshot!==JSON.stringify(payload()))throw new Error('文案已变更，请重新确认');hash=r.hash;mediaHash=r.media?.ok?r.media.hash:null;drawMedia(r.media);$('confirmed').disabled=demo||!mediaHash;$('stage').textContent='03 / 审核与导出';status('exportstatus',(demo?'演示版本 '+hash.slice(0,12)+' 已锁定，正式导出禁用。':'版本 '+hash.slice(0,12)+' 已锁定，勾选人工核对后导出。')+(r.warnings.length?' 风险提示：'+r.warnings.map(w=>names[w.platform]+'：'+w.detail).join(' '):''),r.warnings.length>0)}catch(e){if(epoch===reviewEpoch)status('exportstatus',e.message,true)}finally{if(request===previewRequest)$('preview').disabled=!draft}
+ if(!draft)return;resetApproval();const epoch=reviewEpoch,request=++previewRequest,snapshot=JSON.stringify(payload()),expectedRevision=brief.id===loadedProject?headRevision:0;$('preview').disabled=true;
+ try{const r=await api('/api/preview',{...JSON.parse(snapshot),expectedRevision});if(epoch!==reviewEpoch)return;if(snapshot!==JSON.stringify(payload()))throw new Error('文案已变更，请重新确认');hash=r.hash;reviewRevision=expectedRevision;mediaHash=r.media?.ok?r.media.hash:null;drawMedia(r.media);$('confirmed').disabled=demo||!mediaHash;$('stage').textContent='03 / 审核与导出';status('exportstatus',(demo?'演示版本 '+hash.slice(0,12)+' 已锁定，正式导出禁用。':'版本 '+hash.slice(0,12)+' 已锁定，勾选人工核对后导出。')+(r.warnings.length?' 风险提示：'+r.warnings.map(w=>names[w.platform]+'：'+w.detail).join(' '):''),r.warnings.length>0)}catch(e){if(epoch===reviewEpoch)status('exportstatus',e.message,true)}finally{if(request===previewRequest)$('preview').disabled=!draft}
 });
 $('confirmed').addEventListener('change',()=>{$('export').disabled=demo||$('confirmed').disabled||!hash||!mediaHash||!$('confirmed').checked});
 $('export').addEventListener('click',async()=>{
  if(demo||$('export').disabled||!hash||!mediaHash||!$('confirmed').checked)return;const epoch=reviewEpoch,submittedHash=hash,submittedSnapshot=JSON.stringify(payload());$('export').disabled=true;$('confirmed').disabled=true;
- try{const r=await api('/api/export',{...payload(),hash,mediaHash,confirm:true});refreshOperations();if(epoch!==reviewEpoch||submittedSnapshot!==JSON.stringify(payload()))return;status('exportstatus','已写入 '+r.projectId+'/publish.json；未上传或发布。');exportedId=r.projectId;exportedHash=submittedHash;register.disabled=false;distributionRef={id:r.projectId,hash:submittedHash};$('refreshDistribution').disabled=false;$('confirmed').checked=false;$('confirmed').disabled=true;hash=null;await refreshDistribution()}
+ try{const r=await api('/api/export',{...payload(),hash,mediaHash,expectedRevision:reviewRevision,confirm:true});refreshOperations();if(epoch!==reviewEpoch||submittedSnapshot!==JSON.stringify(payload()))return;status('exportstatus','已写入 '+r.projectId+'/publish.json；未上传或发布。');exportedId=r.projectId;exportedHash=submittedHash;register.disabled=false;distributionRef={id:r.projectId,hash:submittedHash};$('refreshDistribution').disabled=false;$('confirmed').checked=false;$('confirmed').disabled=true;hash=null;await refreshDistribution()}
  catch(e){if(epoch===reviewEpoch){status('exportstatus',e.message,true);$('confirmed').disabled=demo||!hash||!mediaHash;$('export').disabled=$('confirmed').disabled||!$('confirmed').checked}}
 });
 $('register').addEventListener('click',async()=>{

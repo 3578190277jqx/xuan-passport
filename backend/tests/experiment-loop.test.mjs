@@ -44,9 +44,9 @@ test('verified comparison becomes one persistent experiment, attached to a next 
   const data={brief:generated.brief,draft:generated.draft,choices,assets};
   await call('/api/workspace/save',{...data,expectedRevision:0},201);
   const saved=await call('/api/workspace/load',{id:brief.id});assert.deepEqual(saved.brief.experiment,linked.experiment);
-  await call('/api/preview',{...data,choices:{...choices,douyin:1}},400);
+  await call('/api/preview',{...data,expectedRevision:1,choices:{...choices,douyin:1}},400);
   const altered=structuredClone(data);altered.draft.platforms.douyin.hooks[0]='A statement instead of a question.';
-  await call('/api/preview',altered,400);
+  await call('/api/preview',{...altered,expectedRevision:1},400);
   await stop();await start(true);
   await call('/api/experiments/list',{},403);await call('/api/experiments/capture',payload,403);
   await call('/api/draft',{brief:linked,mode:'template'},403);

@@ -39,8 +39,8 @@ test('board aggregates latest drafts and reviewed exports without creating datab
   const denied=await fetch(root+'/api/operations/export',{method:'POST',headers:{Origin:root,'Content-Type':'application/json'},body:JSON.stringify({days:7})});assert.equal(denied.status,403);assert.equal(b.rows.find(r=>r.id===old.id).overdue,true);
   assert.equal(b.rows.find(r=>r.id===old.id).media.state,'missing');assert.equal(b.rows.find(r=>r.id===brief.id).day,'2027-01-02');
   const project=path.join(config.rootPath,brief.id);fs.mkdirSync(project,{recursive:true});makeMedia(project,assets);fs.writeFileSync(path.join(dir,'config.json'),JSON.stringify(config));
-  const p=await call('/api/preview',data);
-  await call('/api/export',{...data,hash:p.hash,mediaHash:p.media.hash,confirm:true},201);
+  const p=await call('/api/preview',{...data,expectedRevision:1});
+  await call('/api/export',{...data,expectedRevision:1,hash:p.hash,mediaHash:p.media.hash,confirm:true},201);
   b=await board();assert.equal(b.rows.find(r=>r.id===brief.id).stage,'exported');
   await call('/api/register',{id:brief.id,hash:p.hash,confirm:true});
   b=await board();assert.deepEqual(b.rows.find(r=>r.id===brief.id).manualReceiptProgress,{recorded:[],missing:['bilibili','douyin','xhs']});

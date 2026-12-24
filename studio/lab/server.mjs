@@ -79,7 +79,7 @@ export function createLabHandler({token,demoOnly=false,runtimeRoot=resolveRuntim
     modelBusy=true;try{const draft=await generateDraft(brief,body.model,fetch,experiment);return send(200,{brief,draft,experiment,warnings:draftWarnings(brief,draft)});}finally{modelBusy=false;}
    }
    if(req.url==='/api/preview'){
-    const brief=normalizeBrief(body.brief),draft=validateDraft(brief,body.draft);if(!demoOnly)assertActiveWorkspace(workspaceFile,brief.id);if(demoOnly&&brief.experiment)return send(403,{error:'Demo cannot use live experiments'});assertExperimentSelection(experimentFile,brief,body.choices,draft);
+    const brief=normalizeBrief(body.brief),draft=validateDraft(brief,body.draft);if(!demoOnly)assertActiveWorkspace(workspaceFile,brief.id,body.expectedRevision);if(demoOnly&&brief.experiment)return send(403,{error:'Demo cannot use live experiments'});assertExperimentSelection(experimentFile,brief,body.choices,draft);
     return send(200,{hash:reviewHash(brief,draft,body.choices,body.assets),warnings:draftWarnings(brief,draft),media:demoOnly?null:preflightMedia(projectRoot,brief.id,body.assets)});
    }
    if(req.url==='/api/export'){
@@ -92,7 +92,7 @@ export function createLabHandler({token,demoOnly=false,runtimeRoot=resolveRuntim
      if(!media.ok||typeof body.mediaHash!=='string'||body.mediaHash!==media.hash)throw new WorkspaceError(400,'Media changed or invalid; review current files again');
      const plan=exportPlan(projectRoot,body.brief,body.draft,body.choices,body.assets,body.hash,{hash:media.hash,manifest:media.manifest});
      return {projectId:plan.id,platforms:Object.keys(plan.platforms),note:'Saved publish.json locally, not registered or sent'};
-    });
+    },body.expectedRevision===undefined?0:body.expectedRevision);
     return send(201,result);
    }
    if(req.url==='/api/register'){
