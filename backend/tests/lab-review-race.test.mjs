@@ -9,7 +9,7 @@ const script=fs.readFileSync(new URL('../../studio/lab/app.js',import.meta.url),
 function setup(){
  const elements=new Map(),pending=[],downloads=[],blobs=new Map(),calls=[];
  class Element {
-  constructor(){this.value='';this.disabled=false;this.checked=false;this._textContent='';this.listeners={};this.children=[];this.isConnected=true;this.classList={toggle(){}};}
+  constructor(){this.value='';this.files=[];this.disabled=false;this.checked=false;this._textContent='';this.listeners={};this.children=[];this.isConnected=true;this.classList={toggle(){}};}
   set textContent(v){this._textContent=v;this.children=[];} get textContent(){return this._textContent;}
   addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}
   fire(type){return Promise.all((this.listeners[type]??[]).map(fn=>fn({target:this})))}
@@ -18,7 +18,7 @@ function setup(){
  const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id)};
  const ctx=vm.createContext({document:{getElementById:el,querySelector:s=>s.startsWith('meta')?{content:s.includes('demo')?'false':'synthetic'}:el('main'),createElement:()=>new Element(),body:new Element()},Blob,URL:{createObjectURL:b=>{const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:u=>blobs.delete(u)},setTimeout:fn=>fn(),register:el('register'),queueMicrotask,MutationObserver:class{observe(){}},Option:class{},fetch:async(route,init)=>{
   const body=JSON.parse(init.body);calls.push(route);
-  if(['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/workspace/metrics','/api/operations/export'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true)=>resolve({ok,json:async()=>data})}));
+  if(['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/workspace/metrics','/api/operations/export','/api/workspace/save','/api/workspace/load'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true,status=ok?200:500)=>resolve({ok,status,json:async()=>data})}));
   const data=route==='/api/experiments/list'?{cards:[]}:route==='/api/workspace/list'?{projects:[]}:{source:'live',summary:{},calendar:[],rows:[]};
   return {ok:true,json:async()=>data};
  }});
@@ -200,4 +200,35 @@ test('export carries the saved revision that was reviewed, not a later local sav
  const done=h.el('export').fire('click'),exportReq=h.request('/api/export');
  assert.equal(exportReq.body.expectedRevision,3);
  exportReq.resolve({error:'Draft changed'},false);await done;
+});
+
+test('an export conflict clears the approval and prevents repeated stale export',async()=>{
+ const h=setup();await h.approve('old-review');
+ const done=h.el('export').fire('click');
+ h.request('/api/export').resolve({error:'Draft changed; reload current version'},false,409);await done;
+ assert.equal(h.el('export').disabled,true);
+ assert.equal(h.el('confirmed').disabled,true);
+ assert.equal(h.el('confirmed').checked,false);
+ assert.equal(h.el('register').disabled,true);
+ assert.match(h.el('exportstatus').textContent,/Draft changed/);
+ const calls=h.calls.filter(r=>r==='/api/export').length;
+ await h.el('export').fire('click');
+ assert.equal(h.calls.filter(r=>r==='/api/export').length,calls);
+});
+
+test('saving a new revision invalidates a completed review of the previous revision',async()=>{
+ const h=setup();await h.approve('old-review');
+ const done=h.el('saveDraft').fire('click');
+ h.request('/api/workspace/save').resolve({id:'synthetic',revision:1,created:true});
+ await new Promise(setImmediate);
+ h.request('/api/workspace/load').resolve({latestRevision:1,history:[{revision:1,updatedAt:'2026-12-24T00:00:00Z'}]});await done;
+ assert.equal(h.el('confirmed').checked,false);
+ assert.equal(h.el('confirmed').disabled,true);
+ assert.equal(h.el('export').disabled,true);
+ await h.approve('new-review');
+ const request=h.el('export').fire('click'),exp=h.request('/api/export');
+ assert.equal(exp.body.expectedRevision,1);
+ exp.resolve({error:'simulated transient failure'},false,503);await request;
+ assert.equal(h.el('confirmed').checked,true);
+ assert.equal(h.el('export').disabled,false);
 });

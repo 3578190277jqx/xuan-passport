@@ -4,7 +4,7 @@ const names={douyin:'抖音',xhs:'小红书',bilibili:'B站'};
 let activeExperiment=null,experimentCards=[],mediaHash=null,distributionRef=null,exportedId=null,exportedHash=null,draft=null,brief=null,hash=null,choices={douyin:0,xhs:0,bilibili:0};
 const api=async(route,body)=>{
  const r=await fetch(route,{method:'POST',headers:{'Content-Type':'application/json','x-lab-token':token},body:JSON.stringify(body)});
- const j=await r.json();if(!r.ok)throw new Error(j.error||'请求失败');return j;
+ const j=await r.json();if(!r.ok)throw Object.assign(new Error(j.error||'请求失败'),{status:r.status});return j;
 };
 function status(id,msg,error=false){$(id).textContent=msg;$(id).classList.toggle('error',error)}
 function currentBrief(){return {id:$('id').value,topic:$('topic').value,audience:$('audience').value,goal:$('goal').value,facts:$('facts').value.split('\n').map(s=>s.trim()).filter(Boolean),schedule:$('schedule').value+':00+08:00',...(activeExperiment?{experiment:activeExperiment}:{})}}
@@ -45,7 +45,7 @@ $('confirmed').addEventListener('change',()=>{$('export').disabled=demo||$('conf
 $('export').addEventListener('click',async()=>{
  if(demo||$('export').disabled||!hash||!mediaHash||!$('confirmed').checked)return;const epoch=reviewEpoch,submittedHash=hash,submittedSnapshot=JSON.stringify(payload());$('export').disabled=true;$('confirmed').disabled=true;
  try{const r=await api('/api/export',{...payload(),hash,mediaHash,expectedRevision:reviewRevision,confirm:true});refreshOperations();if(epoch!==reviewEpoch||submittedSnapshot!==JSON.stringify(payload()))return;status('exportstatus','已写入 '+r.projectId+'/publish.json；未上传或发布。');exportedId=r.projectId;exportedHash=submittedHash;register.disabled=false;distributionRef={id:r.projectId,hash:submittedHash};$('refreshDistribution').disabled=false;$('confirmed').checked=false;$('confirmed').disabled=true;hash=null;await refreshDistribution()}
- catch(e){if(epoch===reviewEpoch){status('exportstatus',e.message,true);$('confirmed').disabled=demo||!hash||!mediaHash;$('export').disabled=$('confirmed').disabled||!$('confirmed').checked}}
+ catch(e){if(epoch===reviewEpoch){if(e.status===409){resetApproval();status('exportstatus',e.message+' 请重新加载最新草稿或重新预检，再次人工确认。',true)}else{status('exportstatus',e.message,true);$('confirmed').disabled=demo||!hash||!mediaHash;$('export').disabled=$('confirmed').disabled||!$('confirmed').checked}}}
 });
 $('register').addEventListener('click',async()=>{
  if(!exportedId||!exportedHash||demo||$('register').disabled)return;const epoch=reviewEpoch;$('register').disabled=true;
@@ -271,6 +271,7 @@ $('saveDraft').addEventListener('click',async()=>{
  try{
   const r=await api('/api/workspace/save',{...data,expectedRevision:expected});
   loadedProject=r.id;headRevision=viewRevision=r.revision;savedSnapshot=snapshot;
+  if(r.created&&draft&&brief.id===r.id&&(hash||$('preview').disabled)){resetApproval();status('exportstatus','已保存新版本，旧审核已失效，请重新预检并确认。',true)}
   await refreshProjects();$('savedProject').value=r.id;
   const loaded=await api('/api/workspace/load',{id:r.id});
   headRevision=loaded.latestRevision;
