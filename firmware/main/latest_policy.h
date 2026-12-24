@@ -9,3 +9,10 @@ static inline int xuan_latest_count(bool numeric, double value)
     int count = (int)value;
     return (double)count == value ? count : -1;
 }
+
+#define XUAN_WIDGET_SCHEMA_HEADER "x-widget-schema"
+#define XUAN_WIDGET_SCHEMA_VALUE "2"
+static inline bool xuan_latest_schema_supported(bool numeric, double value)
+{
+    return numeric && value == 2.0;
+}

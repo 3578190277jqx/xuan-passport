@@ -89,6 +89,10 @@ export function handler(req,res){
   return ops?send(200,ops):send(503,{error:'Operations unavailable'});
  }
  const s=stats();if(!s)return send(503,{error:'Waiting for fresh data from both platforms'});
+ // Legacy C clients coerce null metric fields into 0. Only explicit schema 2
+ // consumers can display partial latest data; preserve complete legacy cards.
+ if(req.headers['x-widget-schema']==='2')return send(200,{...s,widgetSchema:2});
+ if(s.latest&&(s.latest.views===null||s.latest.inter===null))s.latest=null;
  return send(200,s);
 }
 async function sync(){

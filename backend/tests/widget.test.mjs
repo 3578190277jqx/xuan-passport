@@ -71,9 +71,9 @@ test('latest post keeps identity when metrics missing and never presents partial
  const older=new Date(Date.now()-48*3600e3).toISOString(),latest=new Date(Date.now()-2*3600e3).toISOString();
  add.run('douyin','old','older','https://example.invalid/old',older,200,10,2,3,4,'{}',now);
  add.run('xhs','new','newest','https://example.invalid/new',latest,null,5,0,null,0,'{}',now);
- let j=await(await get()).json();assert.ok(j.latest.title.includes('newest'));assert.equal(j.latest.views,null);assert.equal(j.latest.inter,null);
+ let j=await(await fetch(root+'/api/widget',{headers:{...headers,'x-widget-schema':'2'}})).json();assert.ok(j.latest.title.includes('newest'));assert.equal(j.latest.views,null);assert.equal(j.latest.inter,null);
  db.prepare('UPDATE account_videos SET views=0,favorites=0 WHERE id=?').run('new');
- j=await(await get()).json();assert.equal(j.latest.views,0);assert.equal(j.latest.inter,5);
+ j=await(await fetch(root+'/api/widget',{headers:{...headers,'x-widget-schema':'2'}})).json();assert.equal(j.latest.views,0);assert.equal(j.latest.inter,5);
  db.exec('DELETE FROM account_videos');
 });
 test('expired or future latest post evidence fails closed, never rebrands older post as latest',async()=>{
@@ -85,5 +85,21 @@ test('expired or future latest post evidence fails closed, never rebrands older 
  assert.equal((await(await get()).json()).latest,null);
  db.prepare('UPDATE account_videos SET collected_at=?,published_at=? WHERE id=?').run(now,new Date(Date.now()+3600e3).toISOString(),'new');
  assert.equal((await(await get()).json()).latest,null);
+ db.exec('DELETE FROM account_videos');
+});
+
+test('legacy widget never gets incomplete latest object while v2 explicitly negotiates nullable metrics',async()=>{
+ reset();pair(0,100,20);db.exec('DELETE FROM account_videos');
+ const add=db.prepare('INSERT INTO account_videos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)');
+ const published=new Date(Date.now()-2*3600e3).toISOString();
+ add.run('douyin','schema-post','versioned','https://example.invalid/post',published,0,5,0,null,0,'{}',now);
+ const request=async(schema)=>{const response=await fetch(root+'/api/widget',{headers:schema===undefined?headers:{...headers,'x-widget-schema':schema}});assert.equal(response.status,200);return response.json()};
+ for(const schema of [undefined,'1','3','2, 1']){
+  const legacy=await request(schema);assert.equal(legacy.latest,null);assert.equal(legacy.widgetSchema,undefined);assert.equal(legacy.fans.total,120);
+ }
+ const modern=await request('2');assert.equal(modern.widgetSchema,2);assert.equal(modern.latest.views,0);assert.equal(modern.latest.inter,null);
+ db.prepare('UPDATE account_videos SET favorites=0 WHERE id=?').run('schema-post');
+ const legacy=await request();assert.equal(legacy.latest.views,0);assert.equal(legacy.latest.inter,5);
+ assert.deepEqual((await request('2')).latest,legacy.latest);
  db.exec('DELETE FROM account_videos');
 });

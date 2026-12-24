@@ -97,7 +97,7 @@ typedef struct {
     char reserved_msg_badge[2][5], reserved_msg_time[2][8]; // Preserve previous RTC layout; badges now use separate RAM.
     int studio_source, studio_counts[XUAN_STUDIO_COUNT];
 } data_t;
-#define DATA_MAGIC 0x4d543036
+#define DATA_MAGIC 0x4d543037 // Invalidate pre-schema RTC snapshots on upgrade.
 static xuan_message_t message_cache[2];
 static bool messages_connected;
 static RTC_DATA_ATTR data_t D; // 深睡后保留，唤醒先显示上次的数
@@ -849,6 +849,7 @@ static const char *fetch(void)
     esp_http_client_config_t hc = {.url = url, .event_handler = on_http, .crt_bundle_attach = esp_crt_bundle_attach, .timeout_ms = 15000};
     esp_http_client_handle_t c = esp_http_client_init(&hc);
     esp_http_client_set_header(c, "x-widget-token", cfg_token);
+    esp_http_client_set_header(c, XUAN_WIDGET_SCHEMA_HEADER, XUAN_WIDGET_SCHEMA_VALUE);
     esp_err_t err = esp_http_client_perform(c);
     int code = esp_http_client_get_status_code(c);
     esp_http_client_cleanup(c);
@@ -913,7 +914,9 @@ static const char *fetch(void)
         q->week_known = !cJSON_IsFalse(cJSON_GetObjectItem(p, "weekKnown"));
     }
     cJSON *l = cJSON_GetObjectItem(j, "latest");
-    if (cJSON_IsObject(l)) {
+    cJSON *schema = cJSON_GetObjectItem(j, "widgetSchema");
+    bool schema_ok = xuan_latest_schema_supported(cJSON_IsNumber(schema), cJSON_IsNumber(schema) ? schema->valuedouble : 0);
+    if (schema_ok && cJSON_IsObject(l)) {
         n->has_latest = true;
         jstr(l, "title", n->title, sizeof n->title);
         n->views = jlatest(l, "views");
