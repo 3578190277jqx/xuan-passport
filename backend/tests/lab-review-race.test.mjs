@@ -18,7 +18,7 @@ function setup(){
  const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id)};
  const ctx=vm.createContext({document:{getElementById:el,querySelector:s=>s.startsWith('meta')?{content:s.includes('demo')?'false':'synthetic'}:el('main'),createElement:()=>new Element(),body:new Element()},Blob,URL:{createObjectURL:b=>{const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:u=>blobs.delete(u)},setTimeout:fn=>fn(),register:el('register'),queueMicrotask,MutationObserver:class{observe(){}},Option:class{},fetch:async(route,init)=>{
   const body=JSON.parse(init.body);calls.push(route);
-  if(['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/workspace/metrics','/api/operations/export','/api/workspace/save','/api/workspace/load'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true,status=ok?200:500)=>resolve({ok,status,json:async()=>data})}));
+  if(['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/workspace/metrics','/api/operations/export','/api/workspace/save','/api/workspace/load','/api/compare','/api/experiments/capture'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true,status=ok?200:500)=>resolve({ok,status,json:async()=>data})}));
   const data=route==='/api/experiments/list'?{cards:[]}:route==='/api/workspace/list'?{projects:[]}:{source:'live',summary:{},calendar:[],rows:[]};
   return {ok:true,json:async()=>data};
  }});
@@ -247,4 +247,61 @@ test('publication time correction is explicit, stale-safe, and unavailable after
  req.resolve({created:false,corrected:true,publishedAt:'2026-12-20T03:00:00.000Z'});await new Promise(setImmediate);
  h.request('/api/workspace/metrics-list').resolve({currentRevision:1,entries:[],priorCount:0,total:1,milestones:{source:'user_reported',publishedAt:'2026-12-20T03:00:00.000Z',windows:[]}});await saving;
  assert.equal(pub.readOnly,true);assert.equal(pub.value,'2026-12-20T11:00');assert.equal(edit.hidden,true);assert.equal(check.checked,false);
+});
+
+
+const comparisonFixture=(beforeId,afterId,days,marker)=>({source:'live',beforeId,afterId,days,caution:marker,platforms:[{platform:'douyin',status:'comparable',before:{views:10,ageHours:24},after:{views:20,ageHours:24},deltaRatePoints:1,recommendation:'synthetic',experimentKey:'test-key',nextExperiment:{source:'live',hypothesis:'synthetic',variable:'hook',metric:'rate',baselineRate:2,baselineViews:20,controls:'same platform',criterion:'synthetic'}}]});
+const descendants=e=>[e,...e.children.flatMap(descendants)];
+test('changing comparison input invalidates an in-flight review, even if the original input is restored',async()=>{
+ const h=setup(),before=h.el('before'),after=h.el('after'),days=h.el('days');
+ before.value='a';after.value='b';days.value='1';
+ const old=h.el('liveReview').fire('click'),oldRequest=h.request('/api/compare');
+ assert.equal(oldRequest.body.days,1);
+ after.value='c';await after.fire('input');
+ after.value='b';await after.fire('input');
+ assert.equal(h.el('liveReview').disabled,false);
+ days.value='3';await days.fire('change');
+ const current=h.el('liveReview').fire('click'),currentRequest=h.request('/api/compare');
+ assert.equal(currentRequest.body.days,3);
+ currentRequest.resolve(comparisonFixture('a','b',3,'current evidence'));await current;
+ oldRequest.resolve(comparisonFixture('a','b',1,'obsolete evidence'));await old;
+ const texts=descendants(h.el('review')).map(e=>e.textContent);
+ assert.ok(texts.includes('current evidence'));assert.ok(!texts.includes('obsolete evidence'));
+ assert.ok(texts.some(t=>t.includes('a')&&t.includes('b')));
+ assert.equal(h.el('liveReview').disabled,false);
+});
+test('editing a completed comparison removes its experiment action and invalidates a queued stale click',async()=>{
+ const h=setup();h.el('before').value='a';h.el('after').value='b';h.el('days').value='1';
+ const compare=h.el('liveReview').fire('click');h.request('/api/compare').resolve(comparisonFixture('a','b',1,'prior evidence'));await compare;
+ const card=descendants(h.el('review')).find(e=>e.listeners.click);assert.ok(card);await card.fire('click');
+ const save=descendants(h.el('review')).filter(e=>e.listeners.click).at(-1);assert.ok(save&&save!==card);
+ h.el('after').value='new';await h.el('after').fire('input');
+ assert.ok(!descendants(h.el('review')).includes(save));
+ await save.fire('click');
+ assert.ok(!h.calls.includes('/api/experiments/capture'));
+});
+test('late failure from an older comparison cannot replace a current rendered report',async()=>{
+ const h=setup();h.el('before').value='a';h.el('after').value='b';h.el('days').value='1';
+ const old=h.el('liveReview').fire('click'),req=h.request('/api/compare');
+ h.el('after').value='new';await h.el('after').fire('input');
+ const current=h.el('liveReview').fire('click');h.request('/api/compare').resolve(comparisonFixture('a','new',1,'new evidence'));await current;
+ req.resolve({error:'old failure'},false);await old;
+ assert.ok(descendants(h.el('review')).some(e=>e.textContent==='new evidence'));
+ assert.notEqual(h.el('review').textContent,'old failure');
+});
+
+
+test('current comparison captures only its displayed evidence and ignores repeated save clicks',async()=>{
+ const h=setup();h.el('before').value='current-a';h.el('after').value='current-b';h.el('days').value='3';
+ const compare=h.el('liveReview').fire('click');h.request('/api/compare').resolve(comparisonFixture('current-a','current-b',3,'current evidence'));await compare;
+ await descendants(h.el('review')).find(e=>e.listeners.click).fire('click');
+ const save=descendants(h.el('review')).filter(e=>e.listeners.click).at(-1);
+ const saving=save.fire('click'),req=h.request('/api/experiments/capture');assert.equal(save.disabled,true);
+ assert.deepEqual(req.body,{before:'current-a',after:'current-b',days:3,platform:'douyin',key:'test-key'});
+ const duplicate=save.fire('click');
+ assert.equal(h.calls.filter(r=>r==='/api/experiments/capture').length,1);
+ await duplicate;
+ req.resolve({card:{id:'synthetic-card'},created:true});await saving;
+ assert.equal(save.disabled,true);
+ assert.ok(h.calls.includes('/api/experiments/list'));
 });

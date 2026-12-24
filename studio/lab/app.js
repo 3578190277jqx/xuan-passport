@@ -53,24 +53,32 @@ $('register').addEventListener('click',async()=>{
  catch(e){if(epoch===reviewEpoch){status('exportstatus',e.message,true);$('register').disabled=!exportedId||!exportedHash}}
 });
 const n=v=>v===null||v===undefined?'—':Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2});
-function drawReport(r){
+let compareSeq=0;
+function drawReport(r,seq){
  const root=$('review');root.className='';root.replaceChildren();
  root.append(node('p',(r.source==='demo'?'模拟数据 / ':'正式库 / ')+'发布后第 '+r.days+' 天 · 同平台对照','note'));
+ root.append(node('p',r.beforeId+' / '+r.afterId,'note'));
  const table=node('table',undefined,'reviewtable'),head=node('thead'),tr=node('tr');for(const name of ['平台','上期播放','本期播放','互动率变化','下期建议'])tr.append(node('th',name));head.append(tr);table.append(head);
  const body=node('tbody'),experiment=node('div',undefined,'experiment');experiment.hidden=true;
  for(const p of r.platforms){
   const row=node('tr');row.append(node('td',names[p.platform]||p.platform),node('td',n(p.before?.views)),node('td',n(p.after?.views)));
   row.append(node('td',p.status==='comparable'?(p.deltaRatePoints>0?'+':'')+n(p.deltaRatePoints)+' pp':'待补数据',p.status==='insufficient'?'insufficient':p.deltaRatePoints>0?'positive':p.deltaRatePoints<0?'negative':'muted'));
   const cell=node('td',p.recommendation);
-  if(p.status==='comparable'){cell.append(node('div','采样：'+p.before.ageHours.toFixed(1)+'h / '+p.after.ageHours.toFixed(1)+'h','note'));const btn=node('button','生成下一期实验卡');btn.addEventListener('click',()=>{const e=p.nextExperiment;if(!e)return;experiment.hidden=false;experiment.replaceChildren(node('h3','下一期实验 / '+names[p.platform]),node('p',e.source==='demo'?'模拟假设（不可当成真实成绩）':'基于本期真实采样的探索性假设','note'),node('p',e.hypothesis),node('p','变量：'+e.variable+'；指标：'+e.metric+'；基准 '+e.baselineRate+'%（'+e.baselineViews+' 次播放）'),node('p','控制条件：'+e.controls),node('p','验收：'+e.criterion,'note'));if(r.source==='live'&&!demo){const save=node('button','保存到运营实验库');save.addEventListener('click',async()=>{save.disabled=true;try{const v=await api('/api/experiments/capture',{before:r.beforeId,after:r.afterId,days:r.days,platform:p.platform,key:p.experimentKey});await refreshExperiments(v.card.id);status('experimentStatus',v.created?'真实实验卡已保存。可以关联下一条内容。':'此证据已保存，没有重复建卡。');save.textContent='已保存';}catch(err){status('experimentStatus',err.message,true);save.disabled=false;}});experiment.append(save);}else experiment.append(node('p','模拟卡仅供演示，不进入真实实验库。','note'));});cell.append(btn)}
+  if(p.status==='comparable'){cell.append(node('div','采样：'+p.before.ageHours.toFixed(1)+'h / '+p.after.ageHours.toFixed(1)+'h','note'));const btn=node('button','生成下一期实验卡');btn.addEventListener('click',()=>{if(seq!==compareSeq)return;const e=p.nextExperiment;if(!e)return;experiment.hidden=false;experiment.replaceChildren(node('h3','下一期实验 / '+names[p.platform]),node('p',e.source==='demo'?'模拟假设（不可当成真实成绩）':'基于本期真实采样的探索性假设','note'),node('p',e.hypothesis),node('p','变量：'+e.variable+'；指标：'+e.metric+'；基准 '+e.baselineRate+'%（'+e.baselineViews+' 次播放）'),node('p','控制条件：'+e.controls),node('p','验收：'+e.criterion,'note'));if(r.source==='live'&&!demo){const save=node('button','保存到运营实验库');save.addEventListener('click',async()=>{if(seq!==compareSeq||save.disabled)return;save.disabled=true;try{const v=await api('/api/experiments/capture',{before:r.beforeId,after:r.afterId,days:r.days,platform:p.platform,key:p.experimentKey});if(seq!==compareSeq)return;await refreshExperiments(v.card.id);if(seq!==compareSeq)return;status('experimentStatus',v.created?'真实实验卡已保存。可以关联下一条内容。':'此证据已保存，没有重复建卡。');save.textContent='已保存';}catch(err){if(seq===compareSeq){status('experimentStatus',err.message,true);save.disabled=false;}}});experiment.append(save);}else experiment.append(node('p','模拟卡仅供演示，不进入真实实验库。','note'));});cell.append(btn)}
   row.append(cell);body.append(row)
  }
  table.append(body);root.append(table,node('p',r.caution,'note'),experiment)
 }
+function invalidateComparison(){
+ compareSeq++;const root=$('review');root.className='empty';root.textContent='条件已更改，请重新复盘。';
+ $('demoReview').disabled=false;$('liveReview').disabled=demo;
+}
+for(const key of ['before','after','days'])for(const event of ['input','change'])$(key).addEventListener(event,invalidateComparison);
 async function compare(mode){
+ const seq=++compareSeq;
  $('demoReview').disabled=true;$('liveReview').disabled=true;const root=$('review');root.className='empty';root.textContent='正在计算…';
- try{drawReport(await api('/api/compare',{mode,before:$('before').value,after:$('after').value,days:Number($('days').value)}))}
- catch(e){root.textContent=e.message}finally{$('demoReview').disabled=false;$('liveReview').disabled=demo}
+ try{const r=await api('/api/compare',{mode,before:$('before').value,after:$('after').value,days:Number($('days').value)});if(seq===compareSeq)drawReport(r,seq)}
+ catch(e){if(seq===compareSeq)root.textContent=e.message}finally{if(seq===compareSeq){$('demoReview').disabled=false;$('liveReview').disabled=demo}}
 }
 $('demoReview').addEventListener('click',()=>compare('demo'));$('liveReview').addEventListener('click',()=>compare('live'));
 // Durable workspace: never persist approval flags; loading always requires a new review.
