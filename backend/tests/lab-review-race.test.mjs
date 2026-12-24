@@ -232,3 +232,19 @@ test('saving a new revision invalidates a completed review of the previous revis
  assert.equal(h.el('confirmed').checked,true);
  assert.equal(h.el('export').disabled,false);
 });
+
+test('publication time correction is explicit, stale-safe, and unavailable after observations',async()=>{
+ const h=setup();await new Promise(setImmediate);
+ const done=vm.runInContext("reconcileDistribution({brief:{id:'synthetic'},hash:'reopened'})",h.ctx);
+ h.request('/api/workspace/distribution').resolve({status:'registered',mediaVerified:true,tasks:[{platform:'douyin',state:'planned'}],manualReceipts:[{platform:'douyin',url:'https://www.douyin.com/video/123456789',recordedAt:'2026-12-01T00:00:00Z',revision:1}]});await done;
+ const flatten=e=>[e,...e.children.flatMap(flatten)],panel=flatten(h.el('distributionTasks')).find(e=>e.className==='manual-metrics');
+ panel.open=true;const load=panel.fire('toggle');h.request('/api/workspace/metrics-list').resolve({currentRevision:1,entries:[],priorCount:0,total:0,milestones:{source:'user_reported',publishedAt:'2026-12-20T02:00:00.000Z',windows:[]}});await load;
+ const pub=flatten(panel).find(e=>e.type==='datetime-local'),check=flatten(panel).find(e=>e.type==='checkbox'),save=flatten(panel).find(e=>e.className==='manual-publication-save'),edit=flatten(panel).find(e=>e.className==='manual-publication-correct');
+ assert.ok(edit&&!edit.hidden);assert.equal(pub.readOnly,true);
+ await edit.fire('click');assert.equal(pub.readOnly,false);assert.equal(save.disabled,true);
+ pub.value='2026-12-20T11:00';await pub.fire('input');check.checked=true;await check.fire('change');assert.equal(save.disabled,false);
+ const saving=save.fire('click'),req=h.request('/api/workspace/publication-time');assert.equal(req.body.correction.expectedPublishedAt,'2026-12-20T02:00:00.000Z');assert.equal(req.body.publishedAt,'2026-12-20T03:00:00.000Z');
+ req.resolve({created:false,corrected:true,publishedAt:'2026-12-20T03:00:00.000Z'});await new Promise(setImmediate);
+ h.request('/api/workspace/metrics-list').resolve({currentRevision:1,entries:[],priorCount:0,total:1,milestones:{source:'user_reported',publishedAt:'2026-12-20T03:00:00.000Z',windows:[]}});await saving;
+ assert.equal(pub.readOnly,true);assert.equal(pub.value,'2026-12-20T11:00');assert.equal(edit.hidden,true);assert.equal(check.checked,false);
+});

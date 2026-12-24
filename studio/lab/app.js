@@ -362,13 +362,15 @@ function drawManualMetrics(card,task,existing){
  const consent=node('label','确认时间与数据均由本人记录，非平台自动采集','inputlabel'),check=node('input');check.type='checkbox';consent.append(check);
  const save=node('button','保存观察记录','manual-metrics-save');save.type='button';save.disabled=true;
  const setup=node('button','仅保存发布时间，开启复盘窗口','manual-publication-save');setup.type='button';setup.disabled=true;
- const notice=node('p','','note');let loaded=false,busy=false,current=false,lockedPublishedAt=null;
+ const correct=node('button','纠正发布时间（尚无观察记录）','manual-publication-correct');correct.type='button';correct.hidden=true;
+ const notice=node('p','','note');let loaded=false,busy=false,current=false,lockedPublishedAt=null,correctingTime=false,observationCount=null;
  const live=()=>ref===distributionRef&&panel.isConnected&&!demo;
- const update=()=>{save.disabled=!current||busy||!check.checked||!fields.publishedAt.value||!fields.sampledAt.value||!fields.views.value||!Object.values(fields).every(v=>v.checkValidity());setup.disabled=!current||busy||!check.checked||!!lockedPublishedAt||!fields.publishedAt.value||!fields.publishedAt.checkValidity();setup.hidden=!!lockedPublishedAt;};
+ const update=()=>{save.disabled=!current||busy||correctingTime||!check.checked||!fields.publishedAt.value||!fields.sampledAt.value||!fields.views.value||!Object.values(fields).every(v=>v.checkValidity());setup.disabled=!current||busy||!check.checked||(!correctingTime&&!!lockedPublishedAt)||!fields.publishedAt.value||!fields.publishedAt.checkValidity();setup.hidden=!!lockedPublishedAt&&!correctingTime;correct.hidden=!current||!lockedPublishedAt||observationCount!==0;correct.disabled=busy||correct.hidden;correct.textContent=correctingTime?'取消纠正':'纠正发布时间（尚无观察记录）';setup.textContent=correctingTime?'确认纠正发布时间':'仅保存发布时间，开启复盘窗口';};
  for(const el of Object.values(fields))el.addEventListener('input',update);check.addEventListener('change',update);
  const labels={views:'播放/浏览',likes:'赞',comments:'评',favorites:'藏',shares:'分享'};
  const beijing=iso=>new Date(Date.parse(iso)+8*3600000).toISOString().slice(0,16);
  const showTime=iso=>beijing(iso).replace('T',' ')+' UTC+8';
+ correct.addEventListener('click',()=>{if(correct.disabled||correct.hidden||!live())return;correctingTime=!correctingTime;check.checked=false;fields.publishedAt.readOnly=!correctingTime;if(!correctingTime)fields.publishedAt.value=beijing(lockedPublishedAt);notice.textContent=correctingTime?'仅在当前链接没有观察记录时可纠正；确认后会重新计算复盘窗口。':'';update()});
  const load=async()=>{
   current=false;update();items.textContent='读取本地观察记录…';
   try{
@@ -397,6 +399,7 @@ function drawManualMetrics(card,task,existing){
     row.append(node('p','本人记录 · '+showTime(entry.sampledAt)+' · 发布后 '+Math.round(entry.ageHours*10)/10+' 小时','note'),node('p',Object.entries(labels).map(([k,v])=>v+' '+(entry.metrics[k]??'未知')).join(' / ')),node('p','互动率 '+(entry.interactionRate===null?'未知':entry.interactionRate+'%')+'（非平台核验）','note'));
     items.append(row);
    }
+   observationCount=data.total;correctingTime=false;
    if(data.milestones?.publishedAt){lockedPublishedAt=data.milestones.publishedAt;fields.publishedAt.value=beijing(lockedPublishedAt);fields.publishedAt.readOnly=true;}
    update();
   }catch(e){if(live())items.textContent='观察记录读取失败：'+e.message;}
@@ -421,15 +424,15 @@ function drawManualMetrics(card,task,existing){
   busy=true;update();notice.textContent='';
   try{
    const publishedAt=new Date(fields.publishedAt.value+':00+08:00').toISOString();
-   const result=await api('/api/workspace/publication-time',{...ref,platform:task.platform,expectedRevision:existing.revision,publishedAt,confirm:true});
-   if(result.created)refreshOperations();
+   const result=await api('/api/workspace/publication-time',{...ref,platform:task.platform,expectedRevision:existing.revision,publishedAt,confirm:true,...(correctingTime?{correction:{expectedPublishedAt:lockedPublishedAt}}:{})});
+   if(result.created||result.corrected)refreshOperations();
    if(!live())return;
-   check.checked=false;notice.textContent=result.created?'发布时间已保存，复盘窗口已开启；无需填写虚构的指标。':'发布时间已存在，未重复保存。';
+   check.checked=false;notice.textContent=result.corrected?'发布时间已纠正，复盘窗口已更新。':result.created?'发布时间已保存，复盘窗口已开启；无需填写虚构的指标。':'发布时间已存在，未重复保存。';
    await load();
   }catch(e){if(live())notice.textContent=e.message;}
   finally{busy=false;if(live())update()}
  });
- form.append(consent,setup,save,notice);panel.append(form,items);card.append(panel);
+ form.append(consent,correct,setup,save,notice);panel.append(form,items);card.append(panel);
 }
 
 function drawManualReceipts(root,d){

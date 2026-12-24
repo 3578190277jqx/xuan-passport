@@ -151,3 +151,6 @@ Archive concurrency: current Content Lab instances that share one draft database
 
 ### Manual receipt scheduling reminders
 A scheduled work is overdue only while at least one registered platform has neither a terminal upstream task state nor a manually reported public link for the current review hash. The operations board, action CSV, and aggregate device counter use the same rule. A manually reported link is not platform-verified publication: it does not modify upstream task states, hide platform failures, or satisfy experiment publication verification. Manual review windows still require an actual publication time. If receipt data cannot be read, the workbench reports the unavailable source and the device summary is unavailable rather than presenting an incorrect count.
+
+### Correct an initial publication time
+Before recording the first observation for a current public-link revision, use the correction button in its manual review panel. Confirm the corrected actual time. The server checks the previous recorded timestamp under a SQLite write lock, keeps an audit row containing the former and new times, and recalculates D1/D3/D7. Once any observation exists for that link revision, the timestamp remains locked so historical ages cannot be silently rewritten. Correcting a publication time does not change the platform or the registered distribution state.

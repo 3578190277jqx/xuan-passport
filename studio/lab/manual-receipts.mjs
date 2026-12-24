@@ -100,6 +100,8 @@ export function saveManualPublication(file,projectRoot,dbfile,input,now=Date.now
  if(input?.confirm!==true)throw new WorkspaceError(400,'Explicit user confirmation required');
  const {id,hash,platform}=metricRef(projectRoot,dbfile,input);
  const publishedAt=isoTime(input.publishedAt),expectedRevision=input.expectedRevision;
+ const correcting=Object.hasOwn(input,'correction');
+ const expected=correcting?isoTime(input.correction?.expectedPublishedAt):null;
  if(!Number.isSafeInteger(expectedRevision)||expectedRevision<1||Date.parse(publishedAt)>now)throw new WorkspaceError(400,'Provide the current link revision and an actual past publication time');
  if(!fs.existsSync(file))throw new WorkspaceError(409,'Record a public post link first');
  const db=new DatabaseSync(file);
@@ -109,6 +111,16 @@ export function saveManualPublication(file,projectRoot,dbfile,input,now=Date.now
    const receipt=readRows(db,id,hash).find(r=>r.platform===platform);
    if(!receipt||receipt.revision!==expectedRevision)throw new WorkspaceError(409,'Post link changed or missing; refresh before recording');
    const known=knownPublication(db,id,hash,platform,receipt.revision);
+   if(correcting){
+    if(!known||known!==expected)throw new WorkspaceError(409,'Publication time changed; reload before correcting');
+    if(known===publishedAt){db.exec('COMMIT');return {created:false,corrected:false,publishedAt}}
+    if(hasMetrics(db)&&db.prepare('SELECT 1 FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=? LIMIT 1').get(id,hash,platform,receipt.revision))throw new WorkspaceError(409,'Publication time is locked after an observation is recorded');
+    db.exec('CREATE TABLE IF NOT EXISTS manual_publication_corrections (seq INTEGER PRIMARY KEY, project_id TEXT NOT NULL, review_hash TEXT NOT NULL, platform TEXT NOT NULL, revision INTEGER NOT NULL, old_time TEXT NOT NULL, new_time TEXT NOT NULL, corrected_at TEXT NOT NULL)');
+    db.prepare('INSERT INTO manual_publication_corrections (project_id,review_hash,platform,revision,old_time,new_time,corrected_at) VALUES (?,?,?,?,?,?,?)').run(id,hash,platform,receipt.revision,known,publishedAt,new Date(now).toISOString());
+    const updated=db.prepare('UPDATE manual_publications SET published_at=? WHERE project_id=? AND review_hash=? AND platform=? AND revision=? AND published_at=?').run(publishedAt,id,hash,platform,receipt.revision,known);
+    if(updated.changes!==1)throw new WorkspaceError(409,'Publication time changed; reload before correcting');
+    db.exec('COMMIT');return {created:false,corrected:true,publishedAt};
+   }
    if(known&&known!==publishedAt)throw new WorkspaceError(409,'Publication time differs from the recorded time for this link version');
    if(known){db.exec('COMMIT');return {created:false,publishedAt}}
    db.exec('CREATE TABLE IF NOT EXISTS manual_publications (project_id TEXT NOT NULL, review_hash TEXT NOT NULL, platform TEXT NOT NULL, revision INTEGER NOT NULL, published_at TEXT NOT NULL, PRIMARY KEY(project_id,review_hash,platform,revision))');

@@ -45,6 +45,12 @@ test('manual observations are immutable, receipt-version scoped and never change
   assert.equal((await call('/api/workspace/publication-time',publication,201)).created,true);
   assert.equal((await call('/api/workspace/publication-time',publication)).created,false);
   await call('/api/workspace/publication-time',{...publication,publishedAt:'2026-12-01T05:00:00Z'},409);
+  // A mistyped initial time can be corrected only before observations exist.
+  const changed=await call('/api/workspace/publication-time',{...publication,publishedAt:'2026-12-01T05:00:00Z',correction:{expectedPublishedAt:base.publishedAt}},200);
+  assert.equal(changed.corrected,true);assert.equal(changed.publishedAt,'2026-12-01T05:00:00.000Z');
+  const shifted=await call('/api/workspace/metrics-list',ref);assert.equal(shifted.milestones.windows[0].targetAt,'2026-12-02T05:00:00.000Z');
+  await call('/api/workspace/publication-time',{...publication,publishedAt:'2026-12-01T06:00:00Z',correction:{expectedPublishedAt:base.publishedAt}},409);
+  await call('/api/workspace/publication-time',{...publication,correction:{expectedPublishedAt:'2026-12-01T05:00:00Z'}},200);
   const setup=await call('/api/workspace/metrics-list',ref);
   assert.equal(setup.total,0);assert.equal(setup.milestones.publishedAt,'2026-12-01T04:00:00.000Z');
   assert.deepEqual(setup.milestones.windows.map(w=>w.state),['open','waiting','waiting']);
@@ -52,6 +58,7 @@ test('manual observations are immutable, receipt-version scoped and never change
   now=Date.parse('2026-12-23T12:00:00Z');
   await call('/api/workspace/metrics',{...base,publishedAt:'2026-12-01T05:00:00Z'},409);
   const saved=await call('/api/workspace/metrics',base,201);
+  await call('/api/workspace/publication-time',{...publication,publishedAt:'2026-12-01T05:00:00Z',correction:{expectedPublishedAt:base.publishedAt}},409);
   assert.equal(saved.observation.source,'user_reported');
   assert.equal(saved.observation.metrics.favorites,null);
   assert.equal(saved.observation.ageHours,24);
