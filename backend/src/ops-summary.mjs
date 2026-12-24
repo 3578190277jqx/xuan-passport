@@ -8,7 +8,7 @@ export function readOpsSummary(mode,runtime,now=Date.now()){
  try{
   if(mode==='live'&&(!runtime||!fs.statSync(runtime).isDirectory()))return null;
   const root=mode==='live'?path.resolve(runtime):'';
-  const board=operationsBoard({projectRoot:path.join(root,'projects'),dbfile:path.join(root,'hub.db'),workspaceFile:path.join(root,'lab-drafts.db'),experimentFile:path.join(root,'lab-experiments.db')},{days:7},now,mode==='demo');
+  const board=operationsBoard({projectRoot:path.join(root,'projects'),dbfile:path.join(root,'hub.db'),workspaceFile:path.join(root,'lab-drafts.db'),experimentFile:path.join(root,'lab-experiments.db'),receiptFile:path.join(root,'lab-manual-receipts.db')},{days:7},now,mode==='demo');
   if(board.unavailableSources.length)return null;
   const {total,drafts,exported,attention,platformAttention,overdue,reviewDue}=board.summary;
   if([total,drafts,exported,attention,platformAttention,overdue,reviewDue].some(n=>!Number.isSafeInteger(n)||n<0||n>999999)||drafts+exported>total||attention>total||overdue>total||reviewDue>total||platformAttention>3*total)return null;

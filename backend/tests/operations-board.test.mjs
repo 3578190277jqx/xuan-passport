@@ -87,3 +87,40 @@ test('demo board is synthetic and never exposes or creates local records',async(
  const ex=await fetch(root+'/api/operations/export',{method:'POST',headers:{Origin:root,'Content-Type':'application/json','x-lab-token':token},body:JSON.stringify({days:7})});assert.equal(ex.status,200);const csv=await ex.json();assert.equal(csv.source,'demo');assert.equal(csv.count,2);assert.ok(csv.filename.includes('demo'));assert.ok(!csv.csv.includes('demo-release'));}
  finally{await new Promise(r=>server.close(r));}
 });
+
+test('manually reported publication resolves overdue reminders without asserting platform verification',async()=>{
+ const dir=fs.mkdtempSync(path.join(tmpdir(),'xuan-ops-receipt-')),config=makeConfig(dir,'a'.repeat(48)),dbfile=path.join(dir,'hub.db');
+ const now=Date.parse('2027-01-03T16:00:00Z');
+ const server=http.createServer(createLabHandler({token,runtimeRoot:dir,projectRoot:config.rootPath,dbfile,clock:()=>now}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const root='http://127.0.0.1:'+server.address().port;
+ const call=async(route,body,code=200)=>{const res=await fetch(root+route,{method:'POST',headers:{Origin:root,'Content-Type':'application/json','x-lab-token':token},body:JSON.stringify(body)});assert.equal(res.status,code);return res.json()};
+ const board=()=>call('/api/operations/board',{days:7});
+ try{
+  const data={brief,draft:templateDraft(brief),choices,assets,expectedRevision:1};
+  await call('/api/workspace/save',{...data,expectedRevision:0},201);
+  const project=path.join(config.rootPath,brief.id);fs.mkdirSync(project,{recursive:true});makeMedia(project,assets);fs.writeFileSync(path.join(dir,'config.json'),JSON.stringify(config));
+  const p=await call('/api/preview',data);await call('/api/export',{...data,hash:p.hash,mediaHash:p.media.hash,confirm:true},201);await call('/api/register',{id:brief.id,hash:p.hash,confirm:true});
+  const urls={douyin:'https://www.douyin.com/video/123456789',xhs:'https://www.xiaohongshu.com/explore/1234567890abcdef12345678',bilibili:'https://www.bilibili.com/video/BV1xx411c7mD'};
+  const receipt=platform=>call('/api/workspace/receipt',{id:brief.id,hash:p.hash,platform,url:urls[platform],confirm:true},201);
+  assert.equal((await board()).summary.overdue,1);
+  await receipt('douyin');await receipt('xhs');
+  assert.equal((await board()).summary.overdue,1);
+  await receipt('bilibili');
+  const b=await board(),r=b.rows[0];
+  assert.equal(r.manualReceiptProgress.recorded.length,3);
+  assert.equal(r.overdue,false,'all three manual links recorded, no outstanding publication deadline');
+  assert.equal(b.summary.overdue,0);
+  assert.ok(r.tasks.every(t=>t.state==='planned'),'upstream state stays unverified');
+  const actions=await call('/api/operations/export',{days:7,scope:'actions'});
+  assert.ok(!actions.csv.includes('"overdue"'));
+  assert.ok(actions.csv.includes('manual-setup'),'manual publication time still needed');
+  const widget=readOpsSummary('live',dir,now);
+  assert.equal(widget.overdue,0,'widget and workbench agree on overdue count');
+  const simulatedHub=new DatabaseSync(dbfile);try{simulatedHub.prepare("UPDATE tasks SET state='failed' WHERE episode_id=? AND platform='douyin'").run(brief.id)}finally{simulatedHub.close()}
+  const failed=await board();assert.equal(failed.summary.overdue,0);assert.equal(failed.summary.platformAttention,1);assert.ok(failed.rows[0].flags.includes('platform'));
+  const failedActions=await call('/api/operations/export',{days:7,scope:'actions'});assert.ok(failedActions.csv.includes('"failed"'));assert.ok(!failedActions.csv.includes('"overdue"'));
+  fs.writeFileSync(path.join(dir,'lab-manual-receipts.db'),'corrupt');
+  const unavailable=await board();assert.ok(unavailable.unavailableSources.includes('manual_receipts'));assert.equal(readOpsSummary('live',dir,now),null);
+  await call('/api/operations/export',{days:7,scope:'actions'},409);
+ }finally{await new Promise(r=>server.close(r));fs.rmSync(dir,{recursive:true,force:true});}
+});

@@ -65,10 +65,13 @@ function rowFor(id,head,files,experiments,now,receipts){
  }catch{stage='invalid';issue='review_or_task_integrity';}
  const b=reviewed?.receipt.brief??latest?.brief;
  const schedule=b?.schedule??null,ms=Date.parse(schedule??''),day=Number.isFinite(ms)?dayKey(ms):null;
- const overdue=Number.isFinite(ms)&&now>ms&&!(stage==='registered'&&tasks.length>0&&tasks.every(t=>terminal.has(t.state)));
  const review=reviewDue(b,tasks,reviewed?.receipt.reviewHash,experiments,now);
  const manualReviews=stage==='registered'&&receipts?(receipts.get(id+'|'+reviewed.receipt.reviewHash)??[]).filter(r=>tasks.some(t=>t.platform===r.platform)):null;
  const manualReceiptProgress=manualReviews?receiptProgress(tasks.map(t=>t.platform),new Set(manualReviews.map(r=>r.platform))):null;
+ // User-reported links resolve the scheduling reminder only; do not change upstream task states.
+ const recorded=new Set(manualReceiptProgress?.recorded??[]);
+ const complete=stage==='registered'&&tasks.length>0&&tasks.every(t=>terminal.has(t.state)||recorded.has(t.platform));
+ const overdue=Number.isFinite(ms)&&now>ms&&!complete;
  return {manualReceiptProgress,manualReviews,id,topic:b?.topic??head?.topic??id,revision:head?.revision??null,schedule,day,draftSchedule:versionConflict?latest?.brief.schedule??null:null,stage,media,tasks,overdue,versionConflict,issue,review,experimentLinked:Boolean(b?.experiment),experimentId:b?.experiment?.id??null};
 }
 function assemble(rows,now,days,source,unavailableSources=[]){
