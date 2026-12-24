@@ -47,3 +47,20 @@ test('widget exposes only aggregate badge and timestamp, independently of follow
  const j=await(await get()).json();assert.equal(j.messages.douyin.badge,'99+');assert.ok(j.messages.douyin.checkedAt);assert.equal(j.messages.xhs.badge,null);
  messageBadges.set('douyin',null);assert.equal((await(await get()).json()).messages.douyin.badge,null);
 });
+
+test('invalid historical follower counts remain unknown instead of producing false growth',async()=>{
+ reset();pair(0,100,10);pair(1,-10,10);pair(7,0,0.5);
+ const res=await get();assert.equal(res.status,200);const j=await res.json();
+ assert.equal(j.history30.at(-2),null);assert.equal(j.history30.at(-8),null);
+ assert.equal(j.platforms[0].todayKnown,false);assert.equal(j.platforms[0].today,0);
+ assert.equal(j.platforms[1].weekKnown,false);assert.equal(j.platforms[1].week,0);
+ assert.equal(j.fans.todayKnown,false);assert.equal(j.fans.weekKnown,false);
+ assert.equal(j.platforms[0].weekKnown,true);assert.equal(j.platforms[0].week,100);
+});
+test('future or nonexistent observation days cannot masquerade as a stale usable snapshot',async()=>{
+ reset();pair(0,100,10);pair(-1,999,999);
+ assert.equal((await get()).status,503);
+ const h=await(await fetch(root+'/api/health',{headers})).json();assert.equal(h.followers.douyin.state,'invalid');
+ reset();pair(0,100,10);put.run('9999-02-30','douyin',99,null,null,'live',now);
+ assert.equal((await get()).status,503);
+});

@@ -17,10 +17,16 @@ const names={douyin:'抖音',xhs:'小红书'}, ids=Object.keys(names);
 const day=(date=Date.now())=>new Date(+date+8*3600e3).toISOString().slice(0,10);
 const minus=(d,n)=>day(Date.parse(d+'T00:00:00+08:00')-n*86400000);
 const maxAge=36*3600e3, staleAge=12*3600e3;
+const validCount=n=>Number.isSafeInteger(n)&&n>=0;
+function validDay(v,now){
+ if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v)||v>day(now))return false;
+ const parsed=Date.parse(v+'T00:00:00Z');
+ return Number.isFinite(parsed)&&new Date(parsed).toISOString().slice(0,10)===v;
+}
 function followerStatus(row,now){
  if(!row)return {state:'missing',checkedAt:null};
  const at=Date.parse(row.collected_at);
- if(!Number.isFinite(at)||at>now+60000||!Number.isSafeInteger(row.total)||row.total<0)return {state:'invalid',checkedAt:null};
+ if(!Number.isFinite(at)||at>now+60000||!validCount(row.total)||!validDay(row.day,now))return {state:'invalid',checkedAt:null};
  return {state:now-at>maxAge?'expired':now-at>staleAge||row.day!==day(now)?'stale':'fresh',checkedAt:new Date(at).toISOString()};
 }
 function health(){
@@ -41,10 +47,11 @@ function stats(){
   const rows=db.prepare('SELECT day,total,collected_at FROM followers WHERE platform=? AND total IS NOT NULL ORDER BY day').all(id);
   const last=rows.at(-1);
   if(!['fresh','stale'].includes(followerStatus(last,now).state))return null;
-  history.set(id,new Map(rows.filter(x=>Number.isSafeInteger(x.total)&&x.total>=0).map(x=>[x.day,x.total])));
-  const prev=rows.findLast(x=>x.day===minus(last.day,1));
-  const week=rows.findLast(x=>x.day===minus(last.day,7));
-  platforms.push({id,name:names[id],total:last.total,today:prev?last.total-prev.total:0,week:week?last.total-week.total:0,todayKnown:!!prev,weekKnown:!!week,day:last.day,collectedAt:last.collected_at});
+  const validHistory=new Map(rows.filter(x=>validCount(x.total)&&validDay(x.day,now)).map(x=>[x.day,x.total]));
+  history.set(id,validHistory);
+  const prev=validHistory.get(minus(last.day,1)),week=validHistory.get(minus(last.day,7));
+  const todayKnown=prev!==undefined,weekKnown=week!==undefined;
+  platforms.push({id,name:names[id],total:last.total,today:todayKnown?last.total-prev:0,week:weekKnown?last.total-week:0,todayKnown,weekKnown,day:last.day,collectedAt:last.collected_at});
  }
  const sum=k=>platforms.reduce((a,x)=>a+x[k],0);
  const history30=Array.from({length:30},(_,i)=>{const d=minus(day(now),29-i);const totals=ids.map(id=>history.get(id).get(d));return totals.every(Number.isSafeInteger)?totals.reduce((a,n)=>a+n,0):null;});
