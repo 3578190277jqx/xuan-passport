@@ -363,9 +363,10 @@ function drawManualMetrics(card,task,existing){
  const save=node('button','保存观察记录','manual-metrics-save');save.type='button';save.disabled=true;
  const setup=node('button','仅保存发布时间，开启复盘窗口','manual-publication-save');setup.type='button';setup.disabled=true;
  const correct=node('button','纠正发布时间（尚无观察记录）','manual-publication-correct');correct.type='button';correct.hidden=true;
+ const exportHistory=node('button','导出当前链接观察记录 CSV','manual-observations-export');exportHistory.type='button';exportHistory.disabled=true;
  const notice=node('p','','note');let loaded=false,busy=false,current=false,lockedPublishedAt=null,correctingTime=false,observationCount=null;
  const live=()=>ref===distributionRef&&panel.isConnected&&!demo;
- const update=()=>{save.disabled=!current||busy||correctingTime||!check.checked||!fields.publishedAt.value||!fields.sampledAt.value||!fields.views.value||!Object.values(fields).every(v=>v.checkValidity());setup.disabled=!current||busy||!check.checked||(!correctingTime&&!!lockedPublishedAt)||!fields.publishedAt.value||!fields.publishedAt.checkValidity();setup.hidden=!!lockedPublishedAt&&!correctingTime;correct.hidden=!current||!lockedPublishedAt||observationCount!==0;correct.disabled=busy||correct.hidden;correct.textContent=correctingTime?'取消纠正':'纠正发布时间（尚无观察记录）';setup.textContent=correctingTime?'确认纠正发布时间':'仅保存发布时间，开启复盘窗口';};
+ const update=()=>{exportHistory.disabled=!current||busy||correctingTime||!observationCount;save.disabled=!current||busy||correctingTime||!check.checked||!fields.publishedAt.value||!fields.sampledAt.value||!fields.views.value||!Object.values(fields).every(v=>v.checkValidity());setup.disabled=!current||busy||!check.checked||(!correctingTime&&!!lockedPublishedAt)||!fields.publishedAt.value||!fields.publishedAt.checkValidity();setup.hidden=!!lockedPublishedAt&&!correctingTime;correct.hidden=!current||!lockedPublishedAt||observationCount!==0;correct.disabled=busy||correct.hidden;correct.textContent=correctingTime?'取消纠正':'纠正发布时间（尚无观察记录）';setup.textContent=correctingTime?'确认纠正发布时间':'仅保存发布时间，开启复盘窗口';};
  for(const el of Object.values(fields))el.addEventListener('input',update);check.addEventListener('change',update);
  const labels={views:'播放/浏览',likes:'赞',comments:'评',favorites:'藏',shares:'分享'};
  const beijing=iso=>new Date(Date.parse(iso)+8*3600000).toISOString().slice(0,16);
@@ -432,7 +433,20 @@ function drawManualMetrics(card,task,existing){
   }catch(e){if(live())notice.textContent=e.message;}
   finally{busy=false;if(live())update()}
  });
- form.append(consent,correct,setup,save,notice);panel.append(form,items);card.append(panel);
+ exportHistory.addEventListener('click',async()=>{
+  if(exportHistory.disabled||!live())return;
+  busy=true;update();notice.textContent='';
+  try{
+   const report=await api('/api/workspace/metrics-export',{...ref,platform:task.platform,expectedRevision:existing.revision});
+   if(!live())return;
+   const url=URL.createObjectURL(new Blob([report.csv],{type:'text/csv;charset=utf-8'})),link=node('a');
+   link.href=url;link.download=report.filename;document.body.append(link);
+   try{link.click()}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+   notice.textContent='已导出 '+report.count+' 条本人观察记录，未独立核实。';
+  }catch(e){if(live()){notice.textContent=e.message;await load()}}
+  finally{busy=false;if(live())update()}
+ });
+ form.append(consent,correct,setup,save,exportHistory,notice);panel.append(form,items);card.append(panel);
 }
 
 function drawManualReceipts(root,d){

@@ -252,6 +252,28 @@ function comparisonCell(value){
  if(typeof value!=='number'&&(/^[\s\u0000-\u001f]*[=+@-]/u.test(s.normalize('NFKC'))||/^[\t\r\n]/u.test(s)))s="'"+s;
  return '"'+s.replaceAll('"','""')+'"';
 }
+// Export real manual observations, without publication URLs or prior link revisions.
+export function manualMetricsExport(file,projectRoot,dbfile,input,now=Date.now()){
+ const {id,hash,platform}=metricRef(projectRoot,dbfile,input);
+ const revision=input.expectedRevision;
+ if(!Number.isSafeInteger(revision)||revision<1)throw new WorkspaceError(400,'Current link revision required');
+ if(!fs.existsSync(file))throw new WorkspaceError(409,'Record a public post link first');
+ const db=new DatabaseSync(file,{readOnly:true});
+ try{
+  db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000; BEGIN;');
+  const receipt=readRows(db,id,hash).find(r=>r.platform===platform);
+  if(!receipt||receipt.revision!==revision)throw new WorkspaceError(409,'Post link changed or missing; refresh before exporting');
+  const entries=hasMetrics(db)?db.prepare('SELECT observation FROM manual_observations WHERE project_id=? AND review_hash=? AND platform=? AND revision=? ORDER BY sampled_at ASC LIMIT 10001').all(id,hash,platform,revision):[];
+  if(entries.length>10000)throw new WorkspaceError(413,'More than 10000 observations; export limit exceeded, no partial file');
+  const header=['source','platform','receipt_revision','work_id','review_hash','published_at_utc','sampled_at_utc','actual_age_hours','views','likes','comments','favorites','shares','interaction_rate_percent','exported_at_utc','evidence_limit'];
+  const exportedAt=new Date(now).toISOString();
+  const rows=entries.map(({observation})=>{
+   const o=JSON.parse(observation),m=o.metrics;
+   return ['user_reported',platform,revision,id,hash,o.publishedAt,o.sampledAt,o.ageHours,...metricNames.map(k=>m[k]),o.interactionRate,exportedAt,'Manual observations; not independently verified'];
+  });
+  return {source:'user_reported',revision,count:rows.length,filename:'xuan-observations-'+platform+'-v'+revision+'.csv',csv:'\uFEFF'+[header,...rows].map(row=>row.map(comparisonCell).join(',')).join('\r\n')+'\r\n'};
+ }finally{db.close()}
+}
 export function manualComparisonExport(file,projectRoot,dbfile,input,now=Date.now()){
  const comparison=compareManualMetrics(file,projectRoot,dbfile,input,now);
  const {before,after,platform,days,comparable,reason,delta}=comparison;

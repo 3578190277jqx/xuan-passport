@@ -154,3 +154,7 @@ A scheduled work is overdue only while at least one registered platform has neit
 
 ### Correct an initial publication time
 Before recording the first observation for a current public-link revision, use the correction button in its manual review panel. Confirm the corrected actual time. The server checks the previous recorded timestamp under a SQLite write lock, keeps an audit row containing the former and new times, and recalculates D1/D3/D7. Once any observation exists for that link revision, the timestamp remains locked so historical ages cannot be silently rewritten. Correcting a publication time does not change the platform or the registered distribution state.
+
+### 导出人工观察记录
+
+在当前链接的人工运营复盘中，点击“导出当前链接观察记录 CSV”。导出该链接版本的所有本人录入观察（按实际观察时间升序，上限 10000 条；超限拒绝而不截断），保留实际发布时间、观察时间、作品 ID、审核哈希、播放/阅读、互动指标与未知值。旧链接版本不会混入，链接变化时返回冲突并要求刷新；不包含公开作品链接、账号信息或本地路径，不访问平台、不修改数据。CSV 仅是本人记录，未经平台独立核验。

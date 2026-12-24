@@ -107,6 +107,16 @@ test('manual observations are immutable, receipt-version scoped and never change
   assert.equal(legacy.total,1);assert.equal(legacy.milestones.windows[0].state,'recorded');
   assert.equal((await call('/api/workspace/publication-time',{...publication,expectedRevision:2})).created,false);
   await call('/api/workspace/publication-time',{...publication,expectedRevision:2,publishedAt:'2026-12-01T05:00:00Z'},409);
+  // Export actual observed history for the selected link revision only.
+  await call('/api/workspace/metrics-export',{...ref,expectedRevision:1},409);
+  await call('/api/workspace/metrics-export',{...ref,expectedRevision:2},403,{'x-lab-token':''});
+  const historyReport=await call('/api/workspace/metrics-export',{...ref,expectedRevision:2});
+  assert.equal(historyReport.source,'user_reported');assert.equal(historyReport.count,1);assert.equal(historyReport.revision,2);
+  assert.equal(historyReport.filename,'xuan-observations-douyin-v2.csv');
+  assert.ok(historyReport.csv.startsWith('\uFEFF"source","platform","receipt_revision"'));
+  assert.ok(!historyReport.csv.includes('4300'));assert.ok(!historyReport.csv.includes('987654321'));
+  assert.ok(historyReport.csv.includes('"1200","35","10","unknown","0","unknown"'));
+  assert.equal((await call('/api/workspace/metrics-list',ref)).total,1);
   // Compare only the current receipt versions on one platform at the same milestone.
   const id2='metric-peer',dir2=path.join(cfg.rootPath,id2);fs.mkdirSync(dir2,{recursive:true});makeMedia(dir2,assets);
   const brief2={...brief,id:id2,topic:'Synthetic peer'},data2={...data,brief:brief2,draft:templateDraft(brief2)};
