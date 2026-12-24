@@ -13,6 +13,16 @@
 - 角标约每 10 分钟刷新；粉丝和作品约 6 小时采集。缺失和过期显示未知；图表只绘制实际观察点；失败保留缓存并标记未更新。
 - 仅提供需 token 认证的 GET /api/widget，无公开隧道。仅在可信局域网内使用。
 
+## 免硬件演示（Windows / Node.js 22.13+）
+
+从仓库根目录运行，不需要登录、ESP32、Ollama 或连接正式工作区：
+
+```powershell
+node studio/lab/server.mjs --serve --demo-only --port=0
+````
+
+打开终端输出的 127.0.0.1 地址（随机空闲端口），体验三平台模板草稿、人工审阅和模拟复盘。不会占用已运行的正式 Lab 8791 端口，不允许访问保存的草稿或调用本地模型、登记发布。Ctrl+C 停止演示。需要固定演示端口时可使用 `--port=8797`。
+
 ## 后端（Windows，Node.js ≥22.13，Chrome）
 
 ```powershell
@@ -72,7 +82,7 @@ npm test
 
 ## 许可
 
-原项目 [CzzzzzzJ/mdldm-maitian](https://github.com/CzzzzzzJ/mdldm-maitian) 固定版本 b948d17bbed26d1b7174b95ec18b3ae9fe395d14，保留原版权与 MIT 许可。字库基于 Noto Sans SC (SIL OFL 1.1)，详见 THIRD_PARTY_NOTICES.md。平台图标用于标示来源。非官方 FoloToy、抖音、小红书项目。
+原项目 [CzzzzzzJ/mdldm-maitian](https://github.com/CzzzzzzJ/mdldm-maitian) 固件移植基线 b948d17bbed26d1b7174b95ec18b3ae9fe395d14，Creator Studio 子模块固定版本 1912eb1518d1a86545f3b52920214f33217c8709，保留原版权与 MIT 许可。字库基于 Noto Sans SC (SIL OFL 1.1)，详见 THIRD_PARTY_NOTICES.md。平台图标用于标示来源。非官方 FoloToy、抖音、小红书项目。
 
 ### 仅消息角标模式
 

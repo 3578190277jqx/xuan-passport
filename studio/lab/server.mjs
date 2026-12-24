@@ -116,6 +116,9 @@ export function createLabHandler({token,demoOnly=false,runtimeRoot=resolveRuntim
 }
 if(process.argv.includes('--serve')){
  const demoOnly=process.argv.includes('--demo-only'),token=randomBytes(24).toString('hex');
+ const portArgs=process.argv.slice(2).filter(arg=>arg.startsWith('--port='));
+ if(portArgs.length>1||portArgs.length&&(!demoOnly||!/^--port=(0|[1-9]\d{0,4})$/.test(portArgs[0])||Number(portArgs[0].slice(7))>65535))throw new Error('Use --port=0 or --port=1..65535 with --demo-only');
+ const port=portArgs.length?Number(portArgs[0].slice(7)):8791;
  const server=http.createServer(createLabHandler({token,demoOnly}));
- server.listen(8791,'127.0.0.1',()=>console.log('XUAN Content Lab',demoOnly?'DEMO ONLY':'LOCAL ONLY','http://127.0.0.1:8791'));
+ server.listen(port,'127.0.0.1',()=>console.log('XUAN Content Lab',demoOnly?'DEMO ONLY':'LOCAL ONLY','http://127.0.0.1:'+server.address().port));
 }

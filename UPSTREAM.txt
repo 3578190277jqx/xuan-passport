@@ -1,3 +1,4 @@
 CzzzzzzJ/mdldm-maitian
-b948d17bbed26d1b7174b95ec18b3ae9fe395d14
+Firmware port baseline: b948d17bbed26d1b7174b95ec18b3ae9fe395d14
+Creator Studio git submodule (studio/maitian): 1912eb1518d1a86545f3b52920214f33217c8709
 MIT; original copyright and source preserved.
