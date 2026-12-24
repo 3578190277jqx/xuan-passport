@@ -98,6 +98,7 @@ export function createLabHandler({token,demoOnly=false,runtimeRoot=resolveRuntim
    if(req.url==='/api/register'){
     if(demoOnly)return send(403,{error:'Demo does not register'});
     if(body.confirm!==true)return send(400,{error:'Explicit registration required'});
+    if(typeof body.hash!=='string'||!/^[a-f0-9]{64}$/.test(body.hash))return send(400,{error:'Valid reviewed hash required; reload before registration'});
     return send(200,withActiveWorkspace(workspaceFile,body.id,()=>registerPlan(path.dirname(projectRoot),body.id,body.hash,true)));
    }
    if(body.mode==='demo')return send(200,demoReview());

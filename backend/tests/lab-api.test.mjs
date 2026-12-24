@@ -51,8 +51,12 @@ test('HTTP template → reviewed export → real upstream calendar registration,
   assert.equal(pending.status,'exported');
   assert.equal((await resJson(await call('/api/workspace/distribution',{id:brief.id,hash:'0'.repeat(64)}),200)).status,'different_version');
   assert.equal((await call('/api/register',{id:brief.id,confirm:true,hash:'0'.repeat(64)})).status,400);
-  const one=await resJson(await call('/api/register',{id:brief.id,confirm:true}),200);
-  const two=await resJson(await call('/api/register',{id:brief.id,confirm:true}),200);
+  for(const hash of [undefined,null,'','not-a-hash',42]){
+   assert.equal((await call('/api/register',{id:brief.id,confirm:true,hash})).status,400,'registration must require exact reviewed hash');
+   assert.equal((await resJson(await call('/api/workspace/distribution',{id:brief.id,hash:pv.hash}),200)).status,'exported');
+  }
+  const one=await resJson(await call('/api/register',{id:brief.id,confirm:true,hash:pv.hash}),200);
+  const two=await resJson(await call('/api/register',{id:brief.id,confirm:true,hash:pv.hash}),200);
   assert.equal(one.duplicate,false);assert.equal(two.duplicate,true);
   assert.equal((await resJson(await call('/api/workspace/distribution',{id:brief.id,hash:pv.hash}),200)).status,'registered');
   assert.deepEqual(await resJson(await call('/api/workspace/receipt-history',{id:brief.id,hash:pv.hash,platform:'douyin'}),200),{currentRevision:null,entries:[],nextBeforeRevision:null});
