@@ -140,3 +140,5 @@ Enter an existing work ID and click 查找素材 to list MP4, PNG and JPEG candi
 ### 草稿归档（可恢复）
 
 在草稿库选中未审核导出、未登记的作品，确认归档后保留所有历史版本和素材，但不再显示于活跃草稿列表、运营日程、待办 CSV 或工牌运营计数。已导出或登记的项目、缺一份审核文件的异常项目均不可归档；归档期间禁止保存、预览审核及导出，恢复后重新审核。选中已归档作品可恢复到待办，不改变原版本。后端以最新版本和归档时间做状态校验，拒绝其他窗口的过期操作；不会删除任何真实资料。
+
+Archive concurrency: current Content Lab instances that share one draft database use the same SQLite writer transaction for archiving, exporting and registering. Export/registration recheck the active draft under that lock before creating a local plan; an already committed archive wins. This is not a distributed lock for external tools or older releases. Run only one production Lab per runtime and keep development tests isolated.

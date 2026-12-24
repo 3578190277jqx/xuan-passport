@@ -57,6 +57,21 @@ export function assertActiveWorkspace(file,id){
   if(a&&latest(db,id)?.revision===a.revision)throw new WorkspaceError(409,'Draft is archived; restore it before editing or review');
  }finally{db.close()}
 }
+// Hold the same SQLite writer lock used by archive/save until the synchronous
+// export or registration completes. A second Lab instance must not archive
+// a draft between the active check and creation of its reviewed plan.
+export function withActiveWorkspace(file,id,fn){
+ projectId(id);
+ return withDb(file,db=>{
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   const a=archiveRow(db,id);
+   if(a&&latest(db,id)?.revision===a.revision)throw new WorkspaceError(409,'Draft is archived; restore it before editing or review');
+   const result=fn();
+   db.exec('COMMIT');return result;
+  }catch(e){db.exec('ROLLBACK');throw e}
+ });
+}
 function portableContent(source){
  const base={...source.brief};delete base.experiment;
  const brief=normalizeBrief(base),draft=validateDraft(brief,source.draft),choices=normalizedChoices(source.choices);

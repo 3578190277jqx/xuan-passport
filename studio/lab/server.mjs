@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {normalizeBrief,templateDraft,generateDraft,validateDraft,reviewHash,exportPlan,draftWarnings} from './content.mjs';
 import {demoReview,reviewExperiment} from './insights.mjs';
 import {registerPlan,distributionStatus} from './registration.mjs';
-import {workspaceRequest,WorkspaceError,assertActiveWorkspace} from './workspace.mjs';
+import {workspaceRequest,WorkspaceError,assertActiveWorkspace,withActiveWorkspace} from './workspace.mjs';
 import {preflightMedia,catalogMedia} from './media.mjs';
 import {operationsBoard,calendarExport} from './operations.mjs';
 import {readManualReceipts,saveManualReceipt,manualReceiptHistory,manualMetricsList,saveManualMetrics,saveManualPublication,compareManualMetrics,manualComparisonExport} from './manual-receipts.mjs';
@@ -85,17 +85,20 @@ export function createLabHandler({token,demoOnly=false,runtimeRoot=resolveRuntim
    if(req.url==='/api/export'){
     if(demoOnly)return send(403,{error:'Demo does not export'});
     if(body.confirm!==true)return send(400,{error:'Explicit review required'});
-    assertActiveWorkspace(workspaceFile,normalizeBrief(body.brief).id);
-    assertExperimentSelection(experimentFile,normalizeBrief(body.brief),body.choices,body.draft);const media=preflightMedia(projectRoot,normalizeBrief(body.brief).id,body.assets);
-    if(!media.ok||typeof body.mediaHash!=='string'||body.mediaHash!==media.hash)return send(400,{error:'Media changed or invalid; review current files again'});
-    const plan=exportPlan(projectRoot,body.brief,body.draft,body.choices,body.assets,body.hash,{hash:media.hash,manifest:media.manifest});
-    return send(201,{projectId:plan.id,platforms:Object.keys(plan.platforms),note:'Saved publish.json locally, not registered or sent'});
+    const id=normalizeBrief(body.brief).id;
+    const result=withActiveWorkspace(workspaceFile,id,()=>{
+     assertExperimentSelection(experimentFile,normalizeBrief(body.brief),body.choices,body.draft);
+     const media=preflightMedia(projectRoot,id,body.assets);
+     if(!media.ok||typeof body.mediaHash!=='string'||body.mediaHash!==media.hash)throw new WorkspaceError(400,'Media changed or invalid; review current files again');
+     const plan=exportPlan(projectRoot,body.brief,body.draft,body.choices,body.assets,body.hash,{hash:media.hash,manifest:media.manifest});
+     return {projectId:plan.id,platforms:Object.keys(plan.platforms),note:'Saved publish.json locally, not registered or sent'};
+    });
+    return send(201,result);
    }
    if(req.url==='/api/register'){
     if(demoOnly)return send(403,{error:'Demo does not register'});
     if(body.confirm!==true)return send(400,{error:'Explicit registration required'});
-    assertActiveWorkspace(workspaceFile,body.id);
-    return send(200,registerPlan(path.dirname(projectRoot),body.id,body.hash,true));
+    return send(200,withActiveWorkspace(workspaceFile,body.id,()=>registerPlan(path.dirname(projectRoot),body.id,body.hash,true)));
    }
    if(body.mode==='demo')return send(200,demoReview());
    if(demoOnly||body.mode!=='live')return send(403,{error:'Live comparison not enabled'});
