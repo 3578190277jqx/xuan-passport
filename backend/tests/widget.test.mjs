@@ -64,3 +64,26 @@ test('future or nonexistent observation days cannot masquerade as a stale usable
  reset();pair(0,100,10);put.run('9999-02-30','douyin',99,null,null,'live',now);
  assert.equal((await get()).status,503);
 });
+
+test('latest post keeps identity when metrics missing and never presents partial interactions as complete',async()=>{
+ reset();pair(0,100,20);db.exec('DELETE FROM account_videos');
+ const add=db.prepare('INSERT INTO account_videos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)');
+ const older=new Date(Date.now()-48*3600e3).toISOString(),latest=new Date(Date.now()-2*3600e3).toISOString();
+ add.run('douyin','old','older','https://example.invalid/old',older,200,10,2,3,4,'{}',now);
+ add.run('xhs','new','newest','https://example.invalid/new',latest,null,5,0,null,0,'{}',now);
+ let j=await(await get()).json();assert.ok(j.latest.title.includes('newest'));assert.equal(j.latest.views,null);assert.equal(j.latest.inter,null);
+ db.prepare('UPDATE account_videos SET views=0,favorites=0 WHERE id=?').run('new');
+ j=await(await get()).json();assert.equal(j.latest.views,0);assert.equal(j.latest.inter,5);
+ db.exec('DELETE FROM account_videos');
+});
+test('expired or future latest post evidence fails closed, never rebrands older post as latest',async()=>{
+ reset();pair(0,100,20);db.exec('DELETE FROM account_videos');
+ const add=db.prepare('INSERT INTO account_videos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)');
+ const older=new Date(Date.now()-48*3600e3).toISOString(),latest=new Date(Date.now()-2*3600e3).toISOString();
+ add.run('douyin','old','older','https://example.invalid/old',older,200,10,2,3,4,'{}',now);
+ add.run('xhs','new','newest','https://example.invalid/new',latest,300,5,0,0,0,'{}',new Date(Date.now()-37*3600e3).toISOString());
+ assert.equal((await(await get()).json()).latest,null);
+ db.prepare('UPDATE account_videos SET collected_at=?,published_at=? WHERE id=?').run(now,new Date(Date.now()+3600e3).toISOString(),'new');
+ assert.equal((await(await get()).json()).latest,null);
+ db.exec('DELETE FROM account_videos');
+});

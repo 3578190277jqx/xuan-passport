@@ -7,6 +7,7 @@
 #include "studio_policy.h"
 #include "ops_policy.h"
 #include "message_policy.h"
+#include "latest_policy.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -649,10 +650,13 @@ static void render(void)
         else
             lv_label_set_text_fmt(la_when, "最新一期 · %d 天前", D.hours / 24);
         lv_label_set_text(la_title, D.title);
-        set_big(la_views, commas(D.views, a));
-        lv_label_set_text_fmt(la_inter, "互动 %s", commas(D.inter, a));
+        set_big(la_views, D.views < 0 ? "--" : commas(D.views, a));
+        lv_label_set_text_fmt(la_inter, "互动 %s", D.inter < 0 ? "--" : commas(D.inter, a));
     } else {
-        lv_label_set_text(la_title, "还没有已发布的内容");
+        lv_label_set_text(la_when, "--");
+        lv_label_set_text(la_title, "未获取");
+        set_big(la_views, "--");
+        lv_label_set_text(la_inter, "互动 --");
     }
     render_messages(messages_connected);
     render_studio(!D.demo);
@@ -820,6 +824,11 @@ static int jint(cJSON *o, const char *k)
     cJSON *v = cJSON_GetObjectItem(o, k);
     return cJSON_IsNumber(v) ? (int)(v->valuedouble + (v->valuedouble >= 0 ? 0.5 : -0.5)) : 0;
 }
+static int jlatest(cJSON *o, const char *k)
+{
+    cJSON *v = cJSON_GetObjectItem(o, k);
+    return xuan_latest_count(cJSON_IsNumber(v), cJSON_IsNumber(v) ? v->valuedouble : 0);
+}
 static void jstr(cJSON *o, const char *k, char *dst, size_t n)
 {
     cJSON *v = cJSON_GetObjectItem(o, k);
@@ -907,9 +916,10 @@ static const char *fetch(void)
     if (cJSON_IsObject(l)) {
         n->has_latest = true;
         jstr(l, "title", n->title, sizeof n->title);
-        n->views = jint(l, "views");
-        n->inter = jint(l, "inter");
-        n->hours = jint(l, "hours");
+        n->views = jlatest(l, "views");
+        n->inter = jlatest(l, "inter");
+        n->hours = jlatest(l, "hours");
+        if (n->hours < 0) n->has_latest = false;
     }
     cJSON *studio=cJSON_GetObjectItem(j,"studio");
     if(cJSON_IsObject(studio)){

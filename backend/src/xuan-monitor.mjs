@@ -57,8 +57,13 @@ function stats(){
  const history30=Array.from({length:30},(_,i)=>{const d=minus(day(now),29-i);const totals=ids.map(id=>history.get(id).get(d));return totals.every(Number.isSafeInteger)?totals.reduce((a,n)=>a+n,0):null;});
  const dataAt=platforms.map(p=>p.collectedAt).sort()[0];
  const stale=platforms.some(p=>followerStatus({day:p.day,total:p.total,collected_at:p.collectedAt},now).state==='stale');
- const v=db.prepare("SELECT platform,title,views,likes,comments,favorites,shares,published_at FROM account_videos WHERE active=1 AND platform IN ('douyin','xhs') AND published_at IS NOT NULL AND views IS NOT NULL ORDER BY published_at DESC LIMIT 1").get();
- const latest=v?{title:names[v.platform]+' '+v.title,views:v.views,inter:[v.likes,v.comments,v.favorites,v.shares].reduce((a,n)=>a+(n??0),0),hours:Math.max(0,Math.floor((now-Date.parse(v.published_at))/3600000))}:null;
+ const v=db.prepare("SELECT platform,title,views,likes,comments,favorites,shares,published_at,collected_at FROM account_videos WHERE active=1 AND platform IN ('douyin','xhs') AND published_at IS NOT NULL ORDER BY published_at DESC LIMIT 1").get();
+ const published=Date.parse(v?.published_at),collected=Date.parse(v?.collected_at);
+ const knownMetric=n=>validCount(n)&&n<=2147483647;
+ const counters=v?[v.likes,v.comments,v.favorites,v.shares]:[];
+ const interactions=counters.every(knownMetric)?counters.reduce((a,n)=>a+n,0):null;
+ const latest=v&&Number.isFinite(published)&&published<=now&&Number.isFinite(collected)&&collected<=now+60000&&now-collected<=maxAge&&published<=collected
+  ?{title:names[v.platform]+' '+v.title,views:knownMetric(v.views)?v.views:null,inter:knownMetric(interactions)?interactions:null,hours:Math.min(2147483647,Math.floor((now-published)/3600000))}:null;
  return {name:'XUAN OS',fans:{total:sum('total'),today:sum('today'),week:sum('week'),todayKnown:!stale&&platforms.every(p=>p.todayKnown),weekKnown:!stale&&platforms.every(p=>p.weekKnown)},platforms,history30,stale,latest,messages:{douyin:messageBadges.read('douyin',now),xhs:messageBadges.read('xhs',now)},studio:readStudioSummary(process.env.XUAN_STUDIO_DB,process.env.XUAN_STUDIO_MODE),site:null,now:dataAt};
 }
 function auth(req){

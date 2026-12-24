@@ -87,3 +87,7 @@ npm test
 ### 仅消息角标模式
 
 禁用粉丝和作品采集时，可通过 `XUAN_BADGES=1` 每10分钟只读本人已登录网站主页可见消息角标（`XUAN_SYNC` 保持未设置或为0）。不打开会话、不读私信正文、不改变红点、不自动回复。未采集到角标显示未知。带 token 的 `GET /api/messages` 独立提供角标、检查时间及 `validForSeconds` 剩余有效期，新固件直接读取该接口，不依赖 `/api/widget` 粉丝快照。连接失败时只在有效期内保留灰色缓存，过期清空，重启后重新取数。新固件需配套此版本后端；旧固件仍走 `/api/widget`。
+
+### Latest post data contract
+
+The latest post card must use the matching backend and firmware. A newest post with missing views or incomplete interaction counters is not replaced by an older post; its unknown metric is JSON null and is displayed as --. A post with stale (older than 36 hours) or inconsistent collection/publish time is unavailable. The updated firmware clears the prior post card when data is unavailable. Older firmware treats null metrics as zero and must not be paired with this backend for acceptance.
