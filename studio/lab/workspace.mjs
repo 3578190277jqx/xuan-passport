@@ -21,6 +21,14 @@ function open(file){
  }catch(e){db.close();throw e;}
 }
 function withDb(file,fn){const db=open(file);try{return fn(db)}finally{db.close()}}
+// Read operations cannot migrate a legacy database or see two revisions
+// from different committed snapshots while another Lab session saves.
+function withReadDb(file,fn){
+ const db=new DatabaseSync(file,{readOnly:true});
+ try{db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=4000; BEGIN;');return fn(db)}
+ finally{db.close()}
+}
+const hasTable=(db,name)=>Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
 const latest=(db,id)=>db.prepare('SELECT revision,hash FROM revisions WHERE id=? ORDER BY revision DESC LIMIT 1').get(id);
 
 
@@ -97,9 +105,16 @@ function insertNewDraft(db,source,newId,schedule){
 export function workspaceRequest(file,action,input,targets={}){
  if(!input||typeof input!=='object'||Array.isArray(input))throw new WorkspaceError(400,'Invalid workspace input');
  if(action==='list'){
-  if(!fs.existsSync(file))return {projects:[]};
   if(input.archived!==undefined&&typeof input.archived!=='boolean')throw new WorkspaceError(400,'Invalid archive filter');
-  return withDb(file,db=>({projects:db.prepare('SELECT r.id,r.revision,r.topic,r.updated_at AS updatedAt'+(input.archived?',a.archived_at AS archivedAt':'')+' FROM revisions r JOIN (SELECT id,MAX(revision) AS revision FROM revisions GROUP BY id) x ON r.id=x.id AND r.revision=x.revision LEFT JOIN archived_drafts a ON a.id=r.id AND a.revision=r.revision WHERE a.id IS '+(input.archived?'NOT NULL':'NULL')+' ORDER BY r.updated_at DESC,r.id').all()}));
+  if(!fs.existsSync(file))return {projects:[]};
+  return withReadDb(file,db=>{
+   if(!hasTable(db,'revisions'))return {projects:[]};
+   const archived=hasTable(db,'archived_drafts');
+   if(input.archived&&!archived)return {projects:[]};
+   const base='SELECT r.id,r.revision,r.topic,r.updated_at AS updatedAt'+(input.archived?',a.archived_at AS archivedAt':'')+' FROM revisions r JOIN (SELECT id,MAX(revision) AS revision FROM revisions GROUP BY id) x ON r.id=x.id AND r.revision=x.revision';
+   const filter=archived?' LEFT JOIN archived_drafts a ON a.id=r.id AND a.revision=r.revision WHERE a.id IS '+(input.archived?'NOT NULL':'NULL'):'';
+   return {projects:db.prepare(base+filter+' ORDER BY r.updated_at DESC,r.id').all()};
+  });
  }
 
 
@@ -196,7 +211,8 @@ export function workspaceRequest(file,action,input,targets={}){
   const id=projectId(input.id),rev=input.revision;
   if(rev!==undefined&&!validRevision(rev))throw new WorkspaceError(400,'Invalid revision');
   if(!fs.existsSync(file))throw new WorkspaceError(404,'Draft not found');
-  return withDb(file,db=>{
+  return withReadDb(file,db=>{
+   if(!hasTable(db,'revisions'))throw new WorkspaceError(404,'Draft not found');
    const head=latest(db,id);
    if(!head)throw new WorkspaceError(404,'Draft not found');
    const row=db.prepare('SELECT * FROM revisions WHERE id=? AND revision=?').get(id,rev??head.revision);
