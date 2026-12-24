@@ -41,6 +41,14 @@
  <button id="restoreBackup" disabled>恢复为新草稿</button>
  </div>
  </details>
+ <details class="revision-diff-row"><summary>草稿归档 / 暂停待办</summary>
+ <p class="note">仅可归档未审核导出、未登记的最新草稿。保留全部历史版本与素材，不再计入待办和日程；恢复后重新出现在待办中。</p>
+ <div class="library-controls">
+ <button id="archiveDraft" disabled>归档当前选中的作品</button>
+ <label>已归档作品<select id="archivedProject"><option value="">选择归档作品</option></select></label>
+ <button id="unarchiveDraft" disabled>恢复到待办</button>
+ </div>
+ </details>
  <p id="libraryStatus" class="status" role="status"></p>
  <div id="revisionDiff" aria-live="polite"></div>
 </section>

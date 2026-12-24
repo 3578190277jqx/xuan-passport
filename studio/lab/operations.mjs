@@ -18,7 +18,7 @@ function readDb(file,fn){
 }
 const tableExists=(db,t)=>Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t));
 function heads(file){
- return readDb(file,db=>tableExists(db,'revisions')?db.prepare('SELECT r.id,r.revision,r.hash,r.payload,r.topic FROM revisions r JOIN (SELECT id,MAX(revision) AS revision FROM revisions GROUP BY id) x ON r.id=x.id AND r.revision=x.revision').all():[])??[];
+ return readDb(file,db=>tableExists(db,'revisions')?db.prepare('SELECT r.id,r.revision,r.hash,r.payload,r.topic FROM revisions r JOIN (SELECT id,MAX(revision) AS revision FROM revisions GROUP BY id) x ON r.id=x.id AND r.revision=x.revision'+(tableExists(db,'archived_drafts')?' LEFT JOIN archived_drafts a ON a.id=r.id AND a.revision=r.revision WHERE a.id IS NULL':'')).all():[])??[];
 }
 function experimentMap(file){
  const cards=new Map(),results=new Map();

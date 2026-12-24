@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import {workspaceRequest} from '../../studio/lab/workspace.mjs';
 import {createLabHandler} from '../../studio/lab/server.mjs';
+import {readOpsSummary} from '../src/ops-summary.mjs';
 const token='local-test';
 const brief={id:'synthetic-draft',topic:'Test topic',audience:'Students',goal:'Learn',facts:['Test fact one','Test fact two'],schedule:'2027-01-01T18:00:00+08:00'};
 const choices={douyin:0,xhs:1,bilibili:0};
@@ -151,4 +152,39 @@ test('portable draft backup restores only selected saved content into a fresh pr
   assert.equal(fs.existsSync(fresh),false);
  });
  await fixture(true,async({post,dir})=>{await post('/api/workspace/backup',{},403);await post('/api/workspace/import-backup',{},403);assert.equal(fs.existsSync(path.join(dir,'drafts.db')),false)});
+});
+
+test('archive is reversible and excludes only unreviewed drafts from active work, including overdue actions',async()=>{
+ await fixture(false,async({post,restart,dir})=>{
+  const {draft}=await post('/api/draft',{brief,mode:'template'}),data={brief,draft,choices,assets};
+  const v=await post('/api/workspace/save',{...data,expectedRevision:0},201);
+  const req={id:brief.id,expectedRevision:1,confirm:true};
+  await post('/api/workspace/archive',{...req,expectedRevision:2},409);
+  await post('/api/workspace/archive',{...req,confirm:false},400);
+  const a=await post('/api/workspace/archive',req,201);assert.equal(a.archived,true);
+  await restart();
+  assert.deepEqual((await post('/api/workspace/list',{})).projects,[]);
+  const archived=(await post('/api/workspace/list',{archived:true})).projects;
+  assert.equal(archived.length,1);assert.equal(archived[0].id,brief.id);assert.equal(archived[0].archivedAt,a.archivedAt);
+  assert.equal((await post('/api/operations/board',{days:7})).summary.total,0);
+  assert.equal((await post('/api/operations/export',{days:7,scope:'actions'})).count,0);
+  fs.copyFileSync(path.join(dir,'drafts.db'),path.join(dir,'lab-drafts.db'));
+  assert.equal(readOpsSummary('live',dir).total,0);
+  await post('/api/workspace/save',{...data,expectedRevision:1},409);
+  await post('/api/preview',data,409);await post('/api/export',{...data,hash:v.hash,confirm:true},409);
+  await post('/api/register',{id:brief.id,hash:v.hash,confirm:true},409);
+  await post('/api/workspace/restore-archive',{...req,archivedAt:'wrong'},409);
+  await post('/api/workspace/restore-archive',{...req,archivedAt:a.archivedAt});
+  const recovered=await post('/api/workspace/load',{id:brief.id});assert.equal(recovered.hash,v.hash);assert.equal(recovered.history.length,1);
+  assert.equal((await post('/api/operations/board',{days:7})).summary.total,1);
+  fs.copyFileSync(path.join(dir,'drafts.db'),path.join(dir,'lab-drafts.db'));
+  assert.equal(readOpsSummary('live',dir).total,1);
+  assert.deepEqual((await post('/api/workspace/list',{archived:true})).projects,[]);
+  const project=path.join(dir,'projects',brief.id);fs.mkdirSync(project,{recursive:true});fs.writeFileSync(path.join(project,'publish.json'),'{}');
+  await post('/api/workspace/archive',req,409);assert.equal(fs.existsSync(path.join(project,'publish.json')),true);
+  fs.unlinkSync(path.join(project,'publish.json'));const hub=new DatabaseSync(path.join(dir,'hub.db'));hub.exec("CREATE TABLE episodes(id TEXT PRIMARY KEY); INSERT INTO episodes VALUES ('synthetic-draft')");hub.close();
+  await post('/api/workspace/archive',req,409);
+  assert.equal((await post('/api/workspace/list',{})).projects.length,1);
+ });
+ await fixture(true,async({post,dir})=>{await post('/api/workspace/archive',{},403);await post('/api/workspace/restore-archive',{},403);assert.equal(fs.existsSync(path.join(dir,'drafts.db')),false)});
 });

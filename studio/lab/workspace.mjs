@@ -16,21 +16,46 @@ function open(file){
  fs.mkdirSync(path.dirname(file),{recursive:true});
  const db=new DatabaseSync(file);
  try{
-  db.exec('PRAGMA busy_timeout=4000; CREATE TABLE IF NOT EXISTS revisions (id TEXT NOT NULL, revision INTEGER NOT NULL, hash TEXT NOT NULL, payload TEXT NOT NULL, topic TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(id,revision));');
+  db.exec('PRAGMA busy_timeout=4000; CREATE TABLE IF NOT EXISTS revisions (id TEXT NOT NULL, revision INTEGER NOT NULL, hash TEXT NOT NULL, payload TEXT NOT NULL, topic TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(id,revision)); CREATE TABLE IF NOT EXISTS archived_drafts (id TEXT PRIMARY KEY,revision INTEGER NOT NULL,archived_at TEXT NOT NULL);');
   return db;
  }catch(e){db.close();throw e;}
 }
 function withDb(file,fn){const db=open(file);try{return fn(db)}finally{db.close()}}
 const latest=(db,id)=>db.prepare('SELECT revision,hash FROM revisions WHERE id=? ORDER BY revision DESC LIMIT 1').get(id);
 
-function assertNewId(db,newId,targets){
-    if(latest(db,newId))throw new WorkspaceError(409,'Project ID already exists');
-    if(targets.projectRoot&&fs.existsSync(targets.projectRoot)&&fs.readdirSync(targets.projectRoot).some(name=>name.toLowerCase()===newId))throw new WorkspaceError(409,'Project directory already exists');
-    if(targets.dbfile&&fs.existsSync(targets.dbfile)){
-     const hub=new DatabaseSync(targets.dbfile,{readOnly:true});
-     try{if(hub.prepare("SELECT 1 FROM sqlite_master WHERE name='episodes' AND type='table'").get()&&hub.prepare('SELECT 1 FROM episodes WHERE lower(id)=?').get(newId))throw new WorkspaceError(409,'Project already registered');}finally{hub.close()}
-    }
 
+function assertNotRegistered(id,targets){
+ if(targets.dbfile&&fs.existsSync(targets.dbfile)){
+  const hub=new DatabaseSync(targets.dbfile,{readOnly:true});
+  try{if(hub.prepare("SELECT 1 FROM sqlite_master WHERE name='episodes' AND type='table'").get()&&hub.prepare('SELECT 1 FROM episodes WHERE lower(id)=?').get(id))throw new WorkspaceError(409,'Project already registered');}finally{hub.close()}
+ }
+}
+function assertNewId(db,newId,targets){
+ if(latest(db,newId))throw new WorkspaceError(409,'Project ID already exists');
+ if(targets.projectRoot&&fs.existsSync(targets.projectRoot)&&fs.readdirSync(targets.projectRoot).some(name=>name.toLowerCase()===newId))throw new WorkspaceError(409,'Project directory already exists');
+ assertNotRegistered(newId,targets);
+}
+function assertUnreviewed(id,targets){
+ if(targets.projectRoot&&fs.existsSync(targets.projectRoot)){
+  const root=fs.realpathSync(targets.projectRoot),name=fs.readdirSync(root).find(x=>x.toLowerCase()===id);
+  if(name!==undefined){
+   const dir=path.join(root,name);
+   if(!fs.lstatSync(dir).isDirectory()||fs.realpathSync(dir)!==dir)throw new WorkspaceError(409,'Invalid local project directory');
+   if(fs.readdirSync(dir).some(x=>['publish.json','xuan-review.json'].includes(x.toLowerCase())))throw new WorkspaceError(409,'Reviewed or incomplete export cannot be archived');
+  }
+ }
+ assertNotRegistered(id,targets);
+}
+const archiveRow=(db,id)=>db.prepare('SELECT revision,archived_at AS archivedAt FROM archived_drafts WHERE id=?').get(id);
+export function assertActiveWorkspace(file,id){
+ projectId(id);
+ if(!fs.existsSync(file))return;
+ const db=new DatabaseSync(file,{readOnly:true});
+ try{
+  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='archived_drafts'").get())return;
+  const a=archiveRow(db,id);
+  if(a&&latest(db,id)?.revision===a.revision)throw new WorkspaceError(409,'Draft is archived; restore it before editing or review');
+ }finally{db.close()}
 }
 function portableContent(source){
  const base={...source.brief};delete base.experiment;
@@ -50,9 +75,34 @@ export function workspaceRequest(file,action,input,targets={}){
  if(!input||typeof input!=='object'||Array.isArray(input))throw new WorkspaceError(400,'Invalid workspace input');
  if(action==='list'){
   if(!fs.existsSync(file))return {projects:[]};
-  return withDb(file,db=>({projects:db.prepare('SELECT r.id,r.revision,r.topic,r.updated_at AS updatedAt FROM revisions r JOIN (SELECT id,MAX(revision) AS revision FROM revisions GROUP BY id) x ON r.id=x.id AND r.revision=x.revision ORDER BY r.updated_at DESC,r.id').all()}));
+  if(input.archived!==undefined&&typeof input.archived!=='boolean')throw new WorkspaceError(400,'Invalid archive filter');
+  return withDb(file,db=>({projects:db.prepare('SELECT r.id,r.revision,r.topic,r.updated_at AS updatedAt'+(input.archived?',a.archived_at AS archivedAt':'')+' FROM revisions r JOIN (SELECT id,MAX(revision) AS revision FROM revisions GROUP BY id) x ON r.id=x.id AND r.revision=x.revision LEFT JOIN archived_drafts a ON a.id=r.id AND a.revision=r.revision WHERE a.id IS '+(input.archived?'NOT NULL':'NULL')+' ORDER BY r.updated_at DESC,r.id').all()}));
  }
 
+
+ if(action==='archive'||action==='restore-archive'){
+  const id=projectId(input.id),expected=input.expectedRevision;
+  if(input.confirm!==true||!validRevision(expected))throw new WorkspaceError(400,'Explicit confirmation and latest revision required');
+  if(!fs.existsSync(file))throw new WorkspaceError(404,'Draft not found');
+  return withDb(file,db=>{
+   db.exec('BEGIN IMMEDIATE');
+   try{
+    const head=latest(db,id),a=archiveRow(db,id);
+    if(!head)throw new WorkspaceError(404,'Draft not found');
+    if(head.revision!==expected)throw new WorkspaceError(409,'Draft changed; reload latest revision');
+    if(action==='archive'){
+     assertUnreviewed(id,targets);
+     if(a?.revision===expected)throw new WorkspaceError(409,'Already archived; reload the draft list');
+     const archivedAt=new Date().toISOString();
+     db.prepare('INSERT INTO archived_drafts VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,archived_at=excluded.archived_at').run(id,expected,archivedAt);
+     db.exec('COMMIT');return {id,revision:expected,archived:true,archivedAt,created:true};
+    }
+    if(a?.revision!==expected||a.archivedAt!==input.archivedAt)throw new WorkspaceError(409,'Archive state changed; reload the archive list');
+    db.prepare('DELETE FROM archived_drafts WHERE id=?').run(id);
+    db.exec('COMMIT');return {id,revision:expected,archived:false};
+   }catch(e){db.exec('ROLLBACK');throw e}
+  });
+ }
  if(action==='backup'){
   const id=projectId(input.id),revision=input.revision;
   if(!validRevision(revision))throw new WorkspaceError(400,'Explicit saved revision required');
@@ -141,6 +191,7 @@ export function workspaceRequest(file,action,input,targets={}){
   db.exec('BEGIN IMMEDIATE');
   try{
    const head=latest(db,brief.id),revision=head?.revision??0;
+   if(archiveRow(db,brief.id)?.revision===revision)throw new WorkspaceError(409,'Draft is archived; restore it before editing');
    if(expected!==revision)throw new WorkspaceError(409,'Draft changed in another session. Reload latest revision before saving.');
    if(head?.hash===hash){db.exec('COMMIT');return {id:brief.id,revision,hash,created:false};}
    if(revision>=500)throw new WorkspaceError(409,'Revision limit reached; use a new project ID');

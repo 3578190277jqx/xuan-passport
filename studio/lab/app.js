@@ -75,10 +75,15 @@ async function compare(mode){
 $('demoReview').addEventListener('click',()=>compare('demo'));$('liveReview').addEventListener('click',()=>compare('live'));
 // Durable workspace: never persist approval flags; loading always requires a new review.
 let loadedProject=null,headRevision=0,viewRevision=0,savedSnapshot=null,libraryBusy=false;
+let activeHeads=[],archiveHeads=[];
 const libraryStatus=(msg,err=false)=>status('libraryStatus',msg,err);
 const libSnapshot=()=>draft?JSON.stringify(payload()):null;
 function syncLibrary(){
- $('saveDraft').disabled=demo||libraryBusy||!draft||$('generate').disabled;
+ const archivedCurrent=Boolean(draft&&archiveHeads.some(p=>p.id===brief.id));
+ $('saveDraft').disabled=demo||libraryBusy||!draft||archivedCurrent||$('generate').disabled;
+ $('archiveDraft').disabled=demo||libraryBusy||!activeHeads.some(p=>p.id===$('savedProject').value)||$('generate').disabled;
+ $('archivedProject').disabled=demo||libraryBusy;
+ $('unarchiveDraft').disabled=demo||libraryBusy||!archiveHeads.some(p=>p.id===$('archivedProject').value)||$('generate').disabled;
  $('loadProject').disabled=demo||libraryBusy||!$('savedProject').value||$('generate').disabled;
  $('loadVersion').disabled=demo||libraryBusy||!$('savedVersion').value||$('savedProject').value!==loadedProject||$('generate').disabled;
  $('diffVersion').disabled=$('loadVersion').disabled;
@@ -96,7 +101,11 @@ function replaceOptions(select,items,placeholder){
 }
 async function refreshProjects(){
  const previous=$('savedProject').value;
- const r=await api('/api/workspace/list',{});
+ const [r,archived]=await Promise.all([api('/api/workspace/list',{}),api('/api/workspace/list',{archived:true})]);
+ activeHeads=r.projects;archiveHeads=archived.projects;
+ const oldArchived=$('archivedProject').value;
+ replaceOptions($('archivedProject'),archiveHeads.map(p=>[p.id,p.topic+' · '+p.id+' · v'+p.revision]),'选择归档作品');
+ if(archiveHeads.some(p=>p.id===oldArchived))$('archivedProject').value=oldArchived;
  replaceOptions($('savedProject'),r.projects.map(p=>[p.id,p.topic+' · '+p.id+' · v'+p.revision]),'选择作品');
  if(r.projects.some(p=>p.id===previous))$('savedProject').value=previous;
 }
@@ -223,6 +232,34 @@ $('restoreBackup').addEventListener('click',async()=>{
   try{await refreshProjects();libraryStatus('已恢复新草稿 '+r.id+' v1；请重新准备素材并审核。原作品不变。')}
   catch{libraryStatus('恢复已成功，刷新列表失败，请重载页面。',true)}
  }catch(e){libraryStatus('恢复失败：'+e.message,true)}
+ finally{libraryBusy=false;syncLibrary()}
+});
+
+$('archivedProject').addEventListener('change',syncLibrary);
+$('archiveDraft').addEventListener('click',async()=>{
+ if($('archiveDraft').disabled)return;
+ const target=activeHeads.find(p=>p.id===$('savedProject').value);if(!target)return;
+ if(draft&&brief.id===target.id&&(viewRevision!==headRevision||libSnapshot()!==savedSnapshot)){libraryStatus('当前作品有未保存的编辑或正在查看历史版本；请先保存或重新加载最新版。',true);return}
+ if(!window.confirm('归档 '+target.topic+' v'+target.revision+'？这会从待办移除，历史版本和素材将保留。'))return;
+ libraryBusy=true;syncLibrary();
+ try{
+  const r=await api('/api/workspace/archive',{id:target.id,expectedRevision:target.revision,confirm:true});
+  if(draft&&brief.id===target.id){resetApproval();$('preview').disabled=true}
+  clearRevisionDiff();await refreshProjects();refreshOperations();
+  libraryStatus('已归档 '+r.id+'，未删除任何草稿或素材。可从归档列表恢复。');
+ }catch(e){libraryStatus('归档失败或列表未刷新：'+e.message,true)}
+ finally{libraryBusy=false;syncLibrary()}
+});
+$('unarchiveDraft').addEventListener('click',async()=>{
+ if($('unarchiveDraft').disabled)return;
+ const target=archiveHeads.find(p=>p.id===$('archivedProject').value);if(!target)return;
+ libraryBusy=true;syncLibrary();
+ try{
+  const r=await api('/api/workspace/restore-archive',{id:target.id,expectedRevision:target.revision,archivedAt:target.archivedAt,confirm:true});
+  await refreshProjects();refreshOperations();
+  if(draft&&brief.id===target.id){resetApproval();$('preview').disabled=false}
+  libraryStatus('已恢复 '+r.id+' 到待办，原版本保留；发布前请重新审核。');
+ }catch(e){libraryStatus('恢复失败或列表未刷新：'+e.message,true)}
  finally{libraryBusy=false;syncLibrary()}
 });
 $('loadProject').addEventListener('click',()=>loadRevision($('savedProject').value));
