@@ -87,3 +87,31 @@ npm test
 ### 仅消息角标模式
 
 禁用粉丝和作品采集时，可通过 `XUAN_BADGES=1` 每10分钟只读本人已登录网站主页可见消息角标（`XUAN_SYNC` 保持未设置或为0）。不打开会话、不读私信正文、不改变红点、不自动回复。未采集到角标显示未知。带 token 的 `GET /api/messages` 独立提供角标、检查时间及 `validForSeconds` 剩余有效期，新固件直接读取该接口，不依赖 `/api/widget` 粉丝快照。连接失败时只在有效期内保留灰色缓存，过期清空，重启后重新取数。新固件需配套此版本后端；旧固件仍走 `/api/widget`。
+
+### CW2017 battery diagnostics (custom firmware)
+
+After the firmware containing this diagnostic has been installed and verified,
+use the existing USB console (set the correct CARD_PORT for your own device):
+
+    python tools/card.py cmd battery
+
+A successful example is `#BATTERY soc=55 mv=3750`; each unavailable value is
+reported as `unknown` independently. The battery bar is neutral gray until a
+valid SOC is available (including when a subsequent I2C read fails), red at
+0–15%, orange at 16–30%, and green above 30%.
+
+The command only reads the gauge: SOC registers 0x04–0x05 (integer high byte,
+0–100) and VCELL registers 0x02–0x03 (14-bit, 312.5 µV/count, rounded to mV
+within the specified 2.5–4.9 V measurement range). No profile or configuration
+registers are changed. SOC is an estimate dependent on the cell/profile; neither
+SOC nor cell voltage proves that the USB charger is supplying current. This
+command does not exist in the original factory firmware.
+
+References:
+- [FoloToy AI Passport hardware development guide, CW2017 section](https://github.com/FoloToy/ai-passport/blob/main/docs/hardware-design/AI_HARDWARE_DEVELOPMENT_GUIDE.zh_CN.md)
+- [Cellwise CW2017 datasheet](https://www.cellwise-semi.com/Public/assests/menu/20260416/69e07c54c971c.pdf)
+
+Host-only test (no USB connection, flashing, or battery-register writes):
+
+    cc -std=c11 -Wall -Wextra -Werror tests/test_battery.c -o test_battery
+    ./test_battery
