@@ -96,3 +96,16 @@ test('doctor reports authenticated diagnostic from a synthetic running monitor',
   env:{...process.env,XUAN_WIDGET_HOST:'example.com'},timeout:6000
  }),e=>e.code===1&&e.stderr.includes('local monitor LAN IP'));
 });
+
+test('future badge cannot revive when wall clock catches up across health and message endpoints',async t=>{
+ const wall=Date.now(),future=wall+60000;
+ messageBadges.set('douyin','99+',future);
+ const read=async()=>await(await fetch(root+'/api/messages',{headers})).json();
+ assert.equal((await read()).douyin.badge,null);
+ t.mock.method(Date,'now',()=>future+1000);
+ try{
+  const msg=(await read()).douyin,h=await(await get()).json();
+  assert.equal(msg.badge,null);assert.equal(msg.validForSeconds,0);
+  assert.equal(h.messages.douyin.state,'expired');assert.equal(h.messages.douyin.checkedAt,msg.checkedAt);
+ }finally{t.mock.restoreAll();}
+});

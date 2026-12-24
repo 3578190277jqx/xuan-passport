@@ -34,9 +34,8 @@ function health(){
  const query=db.prepare('SELECT day,total,collected_at FROM followers WHERE platform=? AND total IS NOT NULL ORDER BY day DESC LIMIT 1');
  for(const id of ids){
   followers[id]=followerStatus(query.get(id),now);
-  const badge=messageBadges.read(id,now);
-  const at=Date.parse(badge.checkedAt);
-  messages[id]={state:!Number.isFinite(at)?'missing':at>now||now-at>30*60000?'expired':badge.badge===null?'unavailable':'fresh',checkedAt:badge.checkedAt};
+  const {state,checkedAt}=messageBadges.inspect(id,now);
+  messages[id]={state,checkedAt};
  }
  const states=Object.values(followers).map(p=>p.state);
  return {collection:process.env.XUAN_SYNC==='1'?'enabled':'paused',badgeCollection:process.env.XUAN_SYNC==='1'||process.env.XUAN_BADGES==='1'?'enabled':'paused',widget:states.every(s=>s==='fresh'||s==='stale')?(states.includes('stale')?'stale':'ready'):'unavailable',followers,messages};
@@ -79,8 +78,8 @@ export function handler(req,res){
  if(req.url==='/api/messages'){
   const now=Date.now();
   const current=id=>{
-   const m=messageBadges.read(id,now), at=Date.parse(m.checkedAt);
-   return {...m,validForSeconds:m.badge===null?0:Math.max(0,Math.floor((at+30*60000-now)/1000))};
+   const {badge,checkedAt,validForSeconds}=messageBadges.inspect(id,now);
+   return {badge,checkedAt,validForSeconds};
   };
   return send(200,{douyin:current('douyin'),xhs:current('xhs')});
  }

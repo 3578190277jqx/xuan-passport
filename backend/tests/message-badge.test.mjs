@@ -27,3 +27,19 @@ test('XHS explicit message badge is distinct from notifications',()=>{
  assert.equal(parseXhsBadge(['消息','99+\n通知']),null);
  assert.equal(parseXhsBadge(['99+\n消息','1\n消息']),null);
 });
+
+test('expired badge can never reappear after wall clock rollback; only new observation restores it',()=>{
+ let mono=100;const s=createBadgeStore(()=>mono),start=1700000000000;
+ s.set('douyin','99+',start);mono+=31*60000;
+ assert.equal(s.read('douyin',start+31*60000).badge,null);
+ assert.equal(s.read('douyin',start+1000).badge,null);
+ s.set('douyin','0',start+1000);
+ assert.equal(s.read('douyin',start+1001).badge,'0');
+});
+test('monotonic elapsed time caps badge validity even if wall clock stops or is corrected',()=>{
+ let mono=10;const s=createBadgeStore(()=>mono),start=1700000000000;
+ s.set('xhs','8',start);
+ mono+=29*60000;assert.equal(s.read('xhs',start).badge,'8');
+ mono+=60000;assert.equal(s.read('xhs',start).badge,null);
+ s.set('xhs','9',NaN);assert.deepEqual(s.read('xhs',start),{badge:null,checkedAt:null});
+});

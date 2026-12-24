@@ -5,11 +5,30 @@ export function parseBadge(labels){
  const values=new Set(labels.map(s=>typeof s==='string'?s.trim().match(/^消息\s+(\d{1,3}|99\+)$/)?.[1]:null).filter(valid));
  return values.size===1?[...values][0]:null;
 }
-export function createBadgeStore(){
- const map=new Map();
+export function createBadgeStore(monotonic=()=>performance.now()){
+ const map=new Map(),ttl=30*60000;
+ function inspect(id,now=Date.now()){
+  const item=map.get(id);
+  if(!item)return {badge:null,checkedAt:null,state:'missing',validForSeconds:0};
+  const tick=monotonic(),wallAge=now-item.at,elapsed=tick-item.tick;
+  // Neither a wall-clock correction nor a later read can resurrect evidence.
+  if(!Number.isFinite(wallAge)||wallAge<0||!Number.isFinite(elapsed)||elapsed<0)item.expired=true;
+  else if(!item.expired){
+   item.age=Math.max(wallAge,item.age+elapsed);item.tick=tick;
+   if(ttl-item.age<1000)item.expired=true;
+  }
+  const badge=item.expired?null:item.badge;
+  return {badge,checkedAt:item.checkedAt,state:item.expired?'expired':badge===null?'unavailable':'fresh',validForSeconds:badge===null?0:Math.floor((ttl-item.age)/1000)};
+ }
  return {
-  set(id,badge,now=Date.now()){if(['douyin','xhs'].includes(id))map.set(id,{badge:valid(badge)?badge:null,at:now});},
-  read(id,now=Date.now()){const item=map.get(id);if(!item)return {badge:null,checkedAt:null};return {badge:now>=item.at&&now-item.at<=30*60000?item.badge:null,checkedAt:new Date(item.at).toISOString()};}
+  set(id,badge,now=Date.now()){
+   if(!['douyin','xhs'].includes(id))return;
+   const date=new Date(now),tick=monotonic();
+   if(!Number.isFinite(now)||!Number.isFinite(date.getTime())||!Number.isFinite(tick)){map.delete(id);return;}
+   map.set(id,{badge:valid(badge)?badge:null,at:now,checkedAt:date.toISOString(),tick,age:0,expired:false});
+  },
+  inspect,
+  read(id,now=Date.now()){const {badge,checkedAt}=inspect(id,now);return {badge,checkedAt};}
  };
 }
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
