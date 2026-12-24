@@ -3,13 +3,26 @@ import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {PLATFORMS} from '../policy.mjs';
 const H=3600000;
+// Date.parse rolls impossible calendar dates forward. Evidence must have
+// a real calendar date and known timezone.
+function explicitTime(v){
+ const m=typeof v==='string'&&v.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/);
+ if(!m)return NaN;
+ const [,year,month,day,hour,minute,second]=m,y=Number(year),mo=Number(month),d=Number(day);
+ const leap=y%4===0&&(y%100!==0||y%400===0);
+ const max=[31,leap?29:28,31,30,31,30,31,31,30,31,30,31][mo-1];
+ if(!max||d<1||d>max||Number(hour)>23||Number(minute)>59||Number(second??0)>59)return NaN;
+ return Date.parse(v.replace(' ','T'));
+}
 export const publicationTime=v=>{
  if(typeof v!=='string')return NaN;
  // Upstream normalized timezone-less publication datetime is Beijing time.
  const local=/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(v);
- return Date.parse(local?v.replace(' ','T')+(v.length===16?':00':'')+'+08:00':/Z$|[+-]\d{2}:\d{2}$/.test(v)?v:'');
+ return explicitTime(local?v.replace(' ','T')+(v.length===16?':00':'')+'+08:00':v);
 };
-const sampleTime=v=>typeof v==='string'?Date.parse(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)?v+':00Z':v):NaN;
+// Upstream stores samples using toISOString().slice(0,16): minute precision UTC.
+const sampleTime=v=>typeof v==='string'?explicitTime(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)?v+':00Z':v):NaN;
+
 function observation(db,id,platform,days){
  const t=db.prepare("SELECT published_at FROM tasks WHERE episode_id=? AND platform=? AND state='published'").get(id,platform),pub=publicationTime(t?.published_at);
  if(!Number.isFinite(pub))return null;

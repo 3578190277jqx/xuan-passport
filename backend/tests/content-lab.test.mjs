@@ -5,7 +5,7 @@ import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import {normalizeBrief,templateDraft,validateDraft,reviewHash,exportPlan,generateDraft} from '../../studio/lab/content.mjs';
-import {reviewExperiment} from '../../studio/lab/insights.mjs';
+import {reviewExperiment,publicationTime} from '../../studio/lab/insights.mjs';
 const brief={id:'demo-episode',topic:'本地知识库',audience:'AI开发入门学生',goal:'讲清楚步骤',facts:['使用 Ollama 和本地文档','检索后再调用模型'],schedule:'2027-01-05T18:00:00+08:00'};
 test('draft has distinct platform variants with source references; invalid references and fields refused',()=>{
  const b=normalizeBrief(brief),d=templateDraft(b);
@@ -111,4 +111,27 @@ test('registration refuses a separately edited publish.json, preserving reviewed
   assert.throws(()=>registerPlan(root,b.id),/review|integrity/i);
   assert.equal(fs.existsSync(path.join(root,'hub.db')),false);
  }finally{if(path.dirname(path.resolve(root))===path.resolve(tmpdir())&&path.basename(root).startsWith('xuan-reviewed-'))fs.rmSync(root,{recursive:true,force:true});}
+});
+
+
+test('publication evidence rejects impossible dates and partial time while preserving upstream Beijing format',()=>{
+ assert.equal(publicationTime('2028-02-29 08:30'),Date.parse('2028-02-29T00:30:00Z'));
+ assert.equal(publicationTime('2027-03-01T08:30:00+08:00'),Date.parse('2027-03-01T00:30:00Z'));
+ for(const v of ['2027-02-29 08:30','2027-02-30T00:00:00Z','2027-04-31T00:00:00Z','2027-01-01T24:00:00Z','2027-03-01','2027-03-01T00:00:00'])assert.ok(Number.isNaN(publicationTime(v)),v);
+});
+test('same-age review never turns a date-only or impossible sampling timestamp into comparable evidence',()=>{
+ const d=fs.mkdtempSync(path.join(tmpdir(),'xuan-review-')),f=path.join(d,'time.db'),db=new DatabaseSync(f);
+ try{
+  db.exec("CREATE TABLE tasks(episode_id TEXT,platform TEXT,state TEXT,published_at TEXT);CREATE TABLE samples(ts TEXT,episode_id TEXT,platform TEXT,views INTEGER,likes INTEGER,comments INTEGER,favorites INTEGER,shares INTEGER);");
+  const task=db.prepare('INSERT INTO tasks VALUES (?,?,?,?)'),sample=db.prepare('INSERT INTO samples VALUES (?,?,?,?,?,?,?,?)');
+  for(const p of ['douyin','xhs','bilibili']){
+   task.run('a',p,'published','2027-03-01T00:00:00Z');task.run('b',p,'published','2027-03-05T00:00:00Z');
+   sample.run(p==='douyin'?'2027-02-30T00:00':'2027-03-02T00:00','a',p,1000,10,10,10,10);
+   sample.run(p==='xhs'?'2027-03-06':'2027-03-06T00:00','b',p,1000,30,20,20,10);
+  }
+  db.close();
+  const r=reviewExperiment(f,'a','b',1,'demo');
+  for(const p of ['douyin','xhs']) assert.equal(r.platforms.find(x=>x.platform===p).status,'insufficient',p);
+  assert.equal(r.platforms.find(x=>x.platform==='bilibili').status,'comparable');
+ }finally{try{db.close()}catch{}if(path.dirname(path.resolve(d))===path.resolve(tmpdir())&&path.basename(d).startsWith('xuan-review-'))fs.rmSync(d,{recursive:true,force:true});}
 });
