@@ -6,7 +6,7 @@ import vm from 'node:vm';
 // Exercise the browser's actual review handlers with controllable network timing.
 // A minimal DOM substitutes only the event and button APIs used by these handlers.
 const script=fs.readFileSync(new URL('../../studio/lab/app.js',import.meta.url),'utf8');
-function setup(){
+function setup({deferOps=false}={}){
  const elements=new Map(),pending=[],downloads=[],blobs=new Map(),calls=[];
  class Element {
   constructor(){this.value='';this.files=[];this.disabled=false;this.checked=false;this._textContent='';this.listeners={};this.children=[];this.isConnected=true;this.classList={toggle(){}};}
@@ -18,10 +18,11 @@ function setup(){
  const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id)};
  const ctx=vm.createContext({document:{getElementById:el,querySelector:s=>s.startsWith('meta')?{content:s.includes('demo')?'false':'synthetic'}:el('main'),createElement:()=>new Element(),body:new Element()},Blob,URL:{createObjectURL:b=>{const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:u=>blobs.delete(u)},setTimeout:fn=>fn(),register:el('register'),queueMicrotask,MutationObserver:class{observe(){}},Option:class{},fetch:async(route,init)=>{
   const body=JSON.parse(init.body);calls.push(route);
-  if(['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/workspace/metrics','/api/operations/export','/api/workspace/save','/api/workspace/load','/api/compare','/api/experiments/capture'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true,status=ok?200:500)=>resolve({ok,status,json:async()=>data})}));
-  const data=route==='/api/experiments/list'?{cards:[]}:route==='/api/workspace/list'?{projects:[]}:{source:'live',summary:{},calendar:[],rows:[]};
+  if((deferOps&&route==='/api/operations/board')||['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/workspace/metrics','/api/operations/export','/api/workspace/save','/api/workspace/load','/api/compare','/api/experiments/capture'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true,status=ok?200:500)=>resolve({ok,status,json:async()=>data})}));
+  const data=route==='/api/experiments/list'?{cards:[]}:route==='/api/workspace/list'?{projects:[]}:{source:'live',days:body.days,unavailableSources:[],summary:{},calendar:[],rows:[]};
   return {ok:true,json:async()=>data};
  }});
+ el('opsDays').value='7';el('opsFilter').value='all';
  vm.runInContext(script,ctx);
  // The already-generated draft is synthetic; no real account or file is accessed.
  vm.runInContext("brief={id:'synthetic',facts:[]};draft={platforms:{}};drawMedia=()=>{};",ctx);
@@ -304,4 +305,43 @@ test('current comparison captures only its displayed evidence and ignores repeat
  req.resolve({card:{id:'synthetic-card'},created:true});await saving;
  assert.equal(save.disabled,true);
  assert.ok(h.calls.includes('/api/experiments/list'));
+});
+
+
+const boardFixture=(topic='known item',days=7,source='live',unavailableSources=[])=>({source,days,unavailableSources,today:'2027-01-01',summary:{total:1,drafts:0,exported:0,attention:0,platformAttention:0,reviewDue:0,manualReceiptRecorded:1,manualReceiptMissing:0,manualReviewOpen:0,manualReviewMissed:0,manualReviewUninitialized:0},calendar:[{day:'2027-01-01',count:1}],rows:[{id:'synthetic-work',topic,revision:1,stage:'registered',schedule:'2027-01-01T00:00:00Z',day:'2027-01-01',media:{state:'unchecked'},flags:[],tasks:[{platform:'douyin',state:'planned'}],manualReceiptProgress:{recorded:['douyin'],missing:[]},manualReviews:[{platform:'douyin',publishedAt:'2026-12-31T00:00:00Z',windows:[{days:1,state:'recorded',windowEnd:'2027-01-01T03:00:00Z'}]}]}]});
+test('failed operations refresh removes prior snapshot and blocks its export and stale selection',async()=>{
+ const h=setup({deferOps:true});
+ h.request('/api/operations/board').resolve(boardFixture());await new Promise(setImmediate);
+ assert.equal(h.el('opsDownload').disabled,false);
+ const oldAction=descendants(h.el('opsRows')).find(e=>e.className==='manual-compare-select');assert.ok(oldAction);
+ await h.el('opsRefresh').fire('click');const req=h.request('/api/operations/board');
+ assert.equal(h.el('opsDownload').disabled,true);
+ assert.ok(!descendants(h.el('opsRows')).includes(oldAction));
+ await oldAction.fire('click');
+ assert.equal(h.el('manualBefore').value,'');
+ req.resolve({error:'simulated network failure'},false);await new Promise(setImmediate);
+ assert.equal(h.el('opsDownload').disabled,true);
+ assert.ok(!descendants(h.el('opsRows')).some(e=>e.textContent==='known item'));
+ assert.equal(h.el('opsSummary').children.length,0);
+ const count=h.calls.filter(r=>r==='/api/operations/export').length;
+ const click=h.el('opsDownload').fire('click');await new Promise(setImmediate);
+ assert.equal(h.calls.filter(r=>r==='/api/operations/export').length,count);await click;
+ // Recovery must require a fresh snapshot, not a stale cache.
+ await h.el('opsRefresh').fire('click');h.request('/api/operations/board').resolve(boardFixture('fresh item'));await new Promise(setImmediate);
+ assert.equal(h.el('opsDownload').disabled,false);
+ assert.ok(descendants(h.el('opsRows')).some(e=>e.textContent==='fresh item'));
+});
+test('a late failed refresh cannot clear a newer complete snapshot and partial snapshots cannot export',async()=>{
+ const h=setup({deferOps:true}),old=h.request('/api/operations/board');
+ h.el('opsDays').value='14';await h.el('opsDays').fire('change');
+ h.request('/api/operations/board').resolve(boardFixture('fresh',14));await new Promise(setImmediate);
+ old.resolve({error:'obsolete failure'},false);await new Promise(setImmediate);
+ assert.equal(h.el('opsDownload').disabled,false);
+ assert.ok(descendants(h.el('opsRows')).some(e=>e.textContent==='fresh'));
+ await h.el('opsRefresh').fire('click');h.request('/api/operations/board').resolve(boardFixture('partial',14,'live',['drafts']));await new Promise(setImmediate);
+ assert.equal(h.el('opsDownload').disabled,true);
+ assert.ok(descendants(h.el('opsRows')).some(e=>e.textContent==='partial'));
+ const count=h.calls.filter(r=>r==='/api/operations/export').length;
+ const click=h.el('opsDownload').fire('click');await new Promise(setImmediate);
+ assert.equal(h.calls.filter(r=>r==='/api/operations/export').length,count);await click;
 });

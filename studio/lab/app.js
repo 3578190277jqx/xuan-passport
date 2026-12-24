@@ -629,7 +629,7 @@ function drawOperations(){
  const calendar=$('opsCalendar');calendar.replaceChildren();
  for(const day of b.calendar){
   const btn=node('button',undefined,'ops-day');btn.type='button';btn.classList.toggle('selected',day.day===opsDay);btn.setAttribute('aria-pressed',String(day.day===opsDay));btn.append(node('span',day.day.slice(5)),node('strong',String(day.count)),node('span',day.day===b.today?'今天':'作品'));
-  btn.addEventListener('click',()=>{opsDay=opsDay===day.day?null:day.day;drawOperations()});calendar.append(btn);
+  btn.addEventListener('click',()=>{if(operations!==b)return;opsDay=opsDay===day.day?null:day.day;drawOperations()});calendar.append(btn);
  }
  $('opsClearDay').disabled=!opsDay;
  const f=$('opsFilter').value;
@@ -660,7 +660,7 @@ function drawOperations(){
     const actions=node('div',undefined,'ops-tags');
     for(const [field,label] of [['manualBefore','作为基准'],['manualAfter','作为对照']]){
      const button=node('button','D'+w.days+' '+label,'manual-compare-select');button.type='button';
-     button.addEventListener('click',()=>selectManualComparison(r.id,m.platform,w.days,field));actions.append(button);
+     button.addEventListener('click',()=>{if(operations===b)selectManualComparison(r.id,m.platform,w.days,field)});actions.append(button);
     }
     lane.append(actions);
    }
@@ -669,21 +669,29 @@ function drawOperations(){
   if(r.review)el.append(node('p','实验复盘：'+(opsReview[r.review.state]||'待核')+(r.review.dueAt?' · '+new Date(r.review.dueAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}):''),'note'));
   if(b.source==='live'&&!demo){
    const actions=node('div',undefined,'ops-tags');
-   if(r.revision){const open=node('button','打开最新草稿');open.addEventListener('click',async()=>{await refreshProjects();$('savedProject').value=r.id;await loadRevision(r.id);$('library-title').scrollIntoView({behavior:'smooth'})});actions.append(open);}
-   if(r.experimentId){const review=node('button','跳到实验复盘');review.addEventListener('click',async()=>{await refreshExperiments(r.experimentId);$('experimentCandidate').value=r.id;syncExperiment();$('experimentLibrary').scrollIntoView({behavior:'smooth'})});actions.append(review)}
+   if(r.revision){const open=node('button','打开最新草稿');open.addEventListener('click',async()=>{if(operations!==b)return;await refreshProjects();if(operations!==b)return;$('savedProject').value=r.id;await loadRevision(r.id);$('library-title').scrollIntoView({behavior:'smooth'})});actions.append(open);}
+   if(r.experimentId){const review=node('button','跳到实验复盘');review.addEventListener('click',async()=>{if(operations!==b)return;await refreshExperiments(r.experimentId);if(operations!==b)return;$('experimentCandidate').value=r.id;syncExperiment();$('experimentLibrary').scrollIntoView({behavior:'smooth'})});actions.append(review)}
    el.append(actions);
   }
   root.append(el);
  }
 }
+function clearOperations(message){
+ operations=null;
+ $('opsSource').textContent=message;
+ $('opsSummary').replaceChildren();$('opsCalendar').replaceChildren();
+ $('opsRows').textContent=message;$('opsFilterNote').textContent='';$('opsClearDay').disabled=true;
+}
+const canExportOperations=()=>!opsExportBusy&&!$('opsRefresh').disabled&&Boolean(operations)&&operations.source===opsMode&&operations.days===Number($('opsDays').value)&&!operations.unavailableSources?.length;
 async function refreshOperations(mode=opsMode){
  const seq=++opsSeq;opsMode=demo?'demo':mode;$('opsRefresh').disabled=true;$('opsDownload').disabled=true;
+ clearOperations('正在读取新快照…');status('opsStatus','');status('opsExportStatus','');
  try{
   const b=await api('/api/operations/board',{days:Number($('opsDays').value),mode:opsMode});
   if(seq!==opsSeq)return;operations=b;
   if(opsDay&&!b.calendar.some(d=>d.day===opsDay))opsDay=null;
   drawOperations();status('opsStatus',(b.source==='demo'?'模拟示例。':'只读快照，不发送任何内容。')+(b.unavailableSources?.length?' 部分数据源无法读取：'+b.unavailableSources.join(' / '):''),Boolean(b.unavailableSources?.length));
- }catch(e){if(seq===opsSeq)status('opsStatus','状态获取失败：'+e.message,true)}finally{if(seq===opsSeq){$('opsRefresh').disabled=false;$('opsDownload').disabled=opsExportBusy||!operations||operations.source!==opsMode||operations.days!==Number($('opsDays').value)||Boolean(operations.unavailableSources?.length)}}
+ }catch(e){if(seq===opsSeq){clearOperations('状态未知，请刷新');status('opsStatus','状态获取失败：'+e.message,true)}}finally{if(seq===opsSeq){$('opsRefresh').disabled=false;$('opsDownload').disabled=!canExportOperations()}}
 }
 $('opsDays').addEventListener('change',()=>{opsDay=null;refreshOperations()});
 $('opsFilter').addEventListener('change',()=>{if($('opsFilter').value.startsWith('manual-'))opsDay=null;drawOperations()});
@@ -693,7 +701,7 @@ $('opsDemo').addEventListener('click',()=>{opsDay=null;refreshOperations('demo')
 $('opsExportScope').addEventListener('change',()=>{opsExportEpoch++;status('opsExportStatus','')});
 $('opsDownload').addEventListener('click',async()=>{
  const seq=opsSeq,days=Number($('opsDays').value),mode=opsMode,scope=$('opsExportScope').value||'calendar',epoch=opsExportEpoch;
- if(opsExportBusy)return;opsExportBusy=true;$('opsDownload').disabled=true;
+ if(!canExportOperations())return;opsExportBusy=true;$('opsDownload').disabled=true;
  try{
   const data=await api('/api/operations/export',{days,mode,scope});
   if(seq!==opsSeq||epoch!==opsExportEpoch)return;
@@ -701,7 +709,7 @@ $('opsDownload').addEventListener('click',async()=>{
   link.href=url;link.download=data.filename;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
   status('opsExportStatus','已下载 '+data.count+' 条'+(data.source==='demo'?'模拟':'本地')+(scope==='actions'?'待办事项（每项一行）':'计划')+'，不代表已发布。');
  }catch(e){if(seq===opsSeq&&epoch===opsExportEpoch)status('opsExportStatus',e.message,true)}
- finally{opsExportBusy=false;if(!$('opsRefresh').disabled)$('opsDownload').disabled=!operations||operations.source!==opsMode||operations.days!==Number($('opsDays').value)||Boolean(operations.unavailableSources?.length)}
+ finally{opsExportBusy=false;$('opsDownload').disabled=!canExportOperations()}
 });
 refreshOperations();
 // Asset candidates are not approved media; selecting one invalidates an existing review.
