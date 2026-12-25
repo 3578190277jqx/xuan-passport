@@ -17,7 +17,10 @@ const names={douyin:'抖音',xhs:'小红书'}, ids=Object.keys(names);
 const day=(date=Date.now())=>new Date(+date+8*3600e3).toISOString().slice(0,10);
 const minus=(d,n)=>day(Date.parse(d+'T00:00:00+08:00')-n*86400000);
 const maxAge=36*3600e3, staleAge=12*3600e3;
-const validCount=n=>Number.isSafeInteger(n)&&n>=0;
+// Both widget generations use signed 32-bit C counters; never send a value
+// that the device would saturate or truncate into a different observation.
+const countMax=2147483647;
+const validCount=n=>Number.isSafeInteger(n)&&n>=0&&n<=countMax;
 function validDay(v,now){
  if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v)||v>day(now))return false;
  const parsed=Date.parse(v+'T00:00:00Z');
@@ -30,15 +33,16 @@ function followerStatus(row,now){
  return {state:now-at>maxAge?'expired':now-at>staleAge||row.day!==day(now)?'stale':'fresh',checkedAt:new Date(at).toISOString()};
 }
 function health(){
- const now=Date.now(),followers={},messages={};
+ const now=Date.now(),followers={},messages={};let combined=0;
  const query=db.prepare('SELECT day,total,collected_at FROM followers WHERE platform=? AND total IS NOT NULL ORDER BY day DESC LIMIT 1');
  for(const id of ids){
-  followers[id]=followerStatus(query.get(id),now);
+  const row=query.get(id);followers[id]=followerStatus(row,now);
+  if(validCount(row?.total))combined+=row.total;
   const {state,checkedAt}=messageBadges.inspect(id,now);
   messages[id]={state,checkedAt};
  }
  const states=Object.values(followers).map(p=>p.state);
- return {collection:process.env.XUAN_SYNC==='1'?'enabled':'paused',badgeCollection:process.env.XUAN_SYNC==='1'||process.env.XUAN_BADGES==='1'?'enabled':'paused',widget:states.every(s=>s==='fresh'||s==='stale')?(states.includes('stale')?'stale':'ready'):'unavailable',followers,messages};
+ return {collection:process.env.XUAN_SYNC==='1'?'enabled':'paused',badgeCollection:process.env.XUAN_SYNC==='1'||process.env.XUAN_BADGES==='1'?'enabled':'paused',widget:validCount(combined)&&states.every(s=>s==='fresh'||s==='stale')?(states.includes('stale')?'stale':'ready'):'unavailable',followers,messages};
 }
 function stats(){
  const now=Date.now(),platforms=[],history=new Map();
@@ -53,17 +57,20 @@ function stats(){
   platforms.push({id,name:names[id],total:last.total,today:todayKnown?last.total-prev:0,week:weekKnown?last.total-week:0,todayKnown,weekKnown,day:last.day,collectedAt:last.collected_at});
  }
  const sum=k=>platforms.reduce((a,x)=>a+x[k],0);
- const history30=Array.from({length:30},(_,i)=>{const d=minus(day(now),29-i);const totals=ids.map(id=>history.get(id).get(d));return totals.every(Number.isSafeInteger)?totals.reduce((a,n)=>a+n,0):null;});
+ const total=sum('total');if(!validCount(total))return null;
+ const aggregateHistory=d=>{const totals=ids.map(id=>history.get(id).get(d));const combined=totals.reduce((a,n)=>a+n,0);return totals.every(validCount)&&validCount(combined)?combined:null;};
+ const history30=Array.from({length:30},(_,i)=>aggregateHistory(minus(day(now),29-i)));
  const dataAt=platforms.map(p=>p.collectedAt).sort()[0];
  const stale=platforms.some(p=>followerStatus({day:p.day,total:p.total,collected_at:p.collectedAt},now).state==='stale');
  const v=db.prepare("SELECT platform,title,views,likes,comments,favorites,shares,published_at,collected_at FROM account_videos WHERE active=1 AND platform IN ('douyin','xhs') AND published_at IS NOT NULL ORDER BY published_at DESC LIMIT 1").get();
  const published=Date.parse(v?.published_at),collected=Date.parse(v?.collected_at);
- const knownMetric=n=>validCount(n)&&n<=2147483647;
+ const knownMetric=validCount;
  const counters=v?[v.likes,v.comments,v.favorites,v.shares]:[];
  const interactions=counters.every(knownMetric)?counters.reduce((a,n)=>a+n,0):null;
  const latest=v&&Number.isFinite(published)&&published<=now&&Number.isFinite(collected)&&collected<=now+60000&&now-collected<=maxAge&&published<=collected
-  ?{title:names[v.platform]+' '+v.title,views:knownMetric(v.views)?v.views:null,inter:knownMetric(interactions)?interactions:null,hours:Math.min(2147483647,Math.floor((now-published)/3600000))}:null;
- return {name:'XUAN OS',fans:{total:sum('total'),today:sum('today'),week:sum('week'),todayKnown:!stale&&platforms.every(p=>p.todayKnown),weekKnown:!stale&&platforms.every(p=>p.weekKnown)},platforms,history30,stale,latest,messages:{douyin:messageBadges.read('douyin',now),xhs:messageBadges.read('xhs',now)},studio:readStudioSummary(process.env.XUAN_STUDIO_DB,process.env.XUAN_STUDIO_MODE),site:null,now:dataAt};
+  ?{title:names[v.platform]+' '+v.title,views:knownMetric(v.views)?v.views:null,inter:knownMetric(interactions)?interactions:null,hours:Math.min(countMax,Math.floor((now-published)/3600000))}:null;
+ const todayKnown=!stale&&aggregateHistory(minus(day(now),1))!==null,weekKnown=!stale&&aggregateHistory(minus(day(now),7))!==null;
+ return {name:'XUAN OS',fans:{total,today:todayKnown?sum('today'):0,week:weekKnown?sum('week'):0,todayKnown,weekKnown},platforms,history30,stale,latest,messages:{douyin:messageBadges.read('douyin',now),xhs:messageBadges.read('xhs',now)},studio:readStudioSummary(process.env.XUAN_STUDIO_DB,process.env.XUAN_STUDIO_MODE),site:null,now:dataAt};
 }
 function auth(req){
  const a=Buffer.from(String(req.headers['x-widget-token']||'')), b=Buffer.from(config.web.widgetToken||'');

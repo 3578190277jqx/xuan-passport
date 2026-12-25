@@ -103,3 +103,26 @@ test('legacy widget never gets incomplete latest object while v2 explicitly nego
  assert.deepEqual((await request('2')).latest,legacy.latest);
  db.exec('DELETE FROM account_videos');
 });
+
+test('both widget schemas reject follower totals outside signed ESP32 range and report consistent health',async()=>{
+ const max=2147483647;
+ const request=schema=>fetch(root+'/api/widget',{headers:schema?{...headers,'x-widget-schema':'2'}:headers});
+ for(const schema of [false,true]){
+  reset();pair(0,max+1,0);assert.equal((await request(schema)).status,503);
+  let h=await(await fetch(root+'/api/health',{headers})).json();assert.equal(h.followers.douyin.state,'invalid');assert.equal(h.widget,'unavailable');
+  reset();pair(0,max,1);assert.equal((await request(schema)).status,503);
+  h=await(await fetch(root+'/api/health',{headers})).json();assert.equal(h.widget,'unavailable');
+  reset();pair(0,max-1,1);const res=await request(schema);assert.equal(res.status,200);assert.equal((await res.json()).fans.total,max);
+ }
+});
+
+test('historical aggregate overflow is unknown rather than a clamped count or invalid growth in either schema',async()=>{
+ const max=2147483647;
+ reset();pair(0,100,20);pair(1,max,max);pair(7,max-1,1);
+ for(const schema of [undefined,'2']){
+  const res=await fetch(root+'/api/widget',{headers:schema?{...headers,'x-widget-schema':schema}:headers});assert.equal(res.status,200);const j=await res.json();
+  assert.equal(j.history30.at(-2),null);assert.equal(j.history30.at(-8),max);
+  assert.equal(j.fans.todayKnown,false);assert.equal(j.fans.today,0);assert.equal(j.fans.weekKnown,true);assert.equal(j.fans.week,120-max);
+  assert.equal(j.platforms[0].todayKnown,true);assert.equal(j.platforms[0].today,100-max);
+ }
+});

@@ -90,6 +90,8 @@ npm test
 
 ### Latest post data contract
 
+Both legacy and schema 2 devices store follower counters as signed 32-bit integers. A platform or current total outside 0..2147483647 makes the widget unavailable, never a saturated count; out-of-range combined historical totals are null chart gaps and cannot establish aggregate growth. Health reports the same unavailable current-total state.
+
 The updated firmware requests `x-widget-schema: 2` from GET /api/widget. The server returns numeric `widgetSchema: 2` only for that exact opt-in. A newest post with missing views or incomplete interaction counters is not replaced by an older post; its unknown metric is JSON null and is displayed as --. A post with stale (older than 36 hours) or inconsistent collection/publish time is unavailable. Without the exact schema header (legacy clients), only a complete latest object is returned; incomplete data yields latest:null, not synthetic zero values. The new firmware hides latest data from older backends that do not acknowledge schema 2, while other widget data remains available. It clears previous latest details when data is unavailable and invalidates pre-schema RTC snapshots on upgrade. Legacy firmware may still retain old pixels when receiving latest:null; upgrading the firmware is required to fix that pre-existing UI behavior.
 
 ### CW2017 battery diagnostics (custom firmware)
