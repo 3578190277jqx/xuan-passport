@@ -13,7 +13,7 @@ node studio/lab/server.mjs --serve --demo-only --port=0
 2. `node studio/lab/server.mjs --serve` 进入本机实验室；填写真实的素材事实、目标受众和目的。模板草案无需模型；Ollama 模式只连接本机 127.0.0.1:11434，需用户自己启动 Ollama、选择已安装本地模型，不自动下载模型、不使用云模型。参考 [Ollama structured output](https://docs.ollama.com/capabilities/structured-outputs)。
 3. 生成三个平台的短标题、各两种开头、正文、标签、素材编号。编号是可追溯提示，不是事实准确性证明；人工核对内容与原文，界面提示夸张承诺或泛点击诱导措辞。
 4. 在 studio/runtime/projects/<作品编号>/ 放置真正的视频和相应比例封面；确认相对文件路径。选开头并修改标题、正文，锁定当前版本，用人工确认勾选后导出。严格验证路径、结构和版本摘要；不覆盖已有 publish.json 或 xuan-review.json。后者保留已审版本、素材编号和所选开头，登记前检查计划摘要，发现改动拒绝推进。正式上传前麦田插件仍需进行媒体及平台字段校验。
-5. 点击“登记至麦田日历”：只调用上游 plan，检查实际数据库的作品和三个待处理平台任务；重复同一计划不再登记，ID冲突或状态不完整拒绝覆盖。没有浏览器上传、自动发布或守护进程。
+5. 点击“登记至麦田日历”：通过固定上游 SQLite 接口单事务登记，检查实际数据库的作品和三个待处理平台任务；重复同一计划不再登记，ID冲突或状态不完整拒绝覆盖。没有浏览器上传、自动发布或守护进程。
 6. 通过 studio/cli.mjs web 进入麦田工作台（或显式启动后打开界面链接）；本人主动登录、选择平台填表、确认发布。
 7. 作品实际发布并采集后，可用两个真实作品ID、同一平台、发布后第1/3/7天做复盘。实际发布时间缺失、数据缺失、播放不足100、采样时间差超过3小时都不给结论；不以计划时间冒充实际发布。生成下一期实验卡只建议控制变量复测，不称随机对照因果结论。
 
@@ -162,3 +162,7 @@ Before recording the first observation for a current public-link revision, use t
 ### Interrupted export recovery
 
 If an export was interrupted after a complete v2 `xuan-review.json` was saved but before `publish.json` exists, reopen the same draft, preflight the same media, explicitly confirm and export again. The Lab will recreate only the missing plan when the original approved content, choices, schedule and media manifest match exactly; the original receipt is preserved byte-for-byte. Registration is refused while either file is missing. If the receipt is damaged, the content or media has changed, or a partial/existing plan is present, recovery will not overwrite anything; keep the original files and use a new work ID for a different review. No upload or publication is performed.
+
+### Atomic local calendar registration
+
+The Lab uses the pinned Maitian database API in a dedicated subprocess, not the general hub CLI. The reviewed plan and media are rechecked; episode, immutable plan snapshot, three platform tasks and the plan log are committed together in one SQLite writer transaction. A failure or interruption before commit leaves none of them, so an unchanged reviewed export can be retried. Identical existing registrations remain idempotent; pre-existing incomplete/conflicting records (including orphan tasks) are refused, never automatically deleted or repaired. The separate upstream CLI is unchanged. No browser, notification, upload or publication is invoked by this Lab registration.

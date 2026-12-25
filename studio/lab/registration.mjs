@@ -7,7 +7,7 @@ import {assertManualConfig,PLATFORMS} from '../policy.mjs';
 import {createHash} from 'node:crypto';
 import {reviewHash,planForReview} from './content.mjs';
 import {verifyMediaManifest} from './media.mjs';
-const hub=fileURLToPath(new URL('../maitian/src/hub.mjs',import.meta.url));
+const localPlan=fileURLToPath(new URL('./register-local.mjs',import.meta.url));
 function validId(id){
  if(typeof id!=='string'||!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(id))throw new Error('Invalid project ID');
 }
@@ -64,10 +64,12 @@ export function registerPlan(runtime,id,expectedHash,requireMedia=false){
  if(expectedHash!==undefined&&expectedHash!==reviewed.receipt.reviewHash)throw new Error('Reviewed version changed; reload before registration');
  if((requireMedia||reviewed.receipt.version===2)&&!(reviewed.receipt.version===2&&verifyMediaManifest(config.rootPath,id,reviewed.receipt.assets,reviewed.receipt.media)))throw new Error('Media not verified or changed; create a newly reviewed plan');
  if(registered(dbfile,id,reviewed))return {id,status:'registered',duplicate:true};
- // Only the upstream plan command. No browser, fill, daemon, or submit.
- const r=spawnSync(process.execPath,[hub,'plan',reviewed.dir],{encoding:'utf8',env:{...process.env,MAITIAN_CONFIG:cfg,MAITIAN_DB:dbfile},timeout:15000});
+ // The dedicated child uses the pinned upstream DB APIs in one transaction.
+ // No browser, fill, daemon, submit, or notification command is loaded.
+ const input={id,hash:reviewed.receipt.reviewHash,planDigest:reviewed.receipt.planDigest,mediaHash:reviewed.receipt.media?.hash??null};
+ const r=spawnSync(process.execPath,[localPlan],{input:JSON.stringify(input),encoding:'utf8',env:{...process.env,MAITIAN_CONFIG:cfg,MAITIAN_DB:dbfile},timeout:15000,windowsHide:true});
  if(r.status!==0||!registered(dbfile,id,reviewed))throw new Error('Registration not verified; inspect local workbench before retrying');
- return {id,status:'registered',duplicate:false};
+ const result=JSON.parse(r.stdout);return {id,status:'registered',duplicate:result.duplicate===true};
 }
 
 export function reviewedExperimentLink(projectRoot,dbfile,id){
