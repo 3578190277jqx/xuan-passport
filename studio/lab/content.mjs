@@ -91,6 +91,21 @@ export function reviewHash(input,draft,choices,assets){
  const b=normalizeBrief(input),d=validateDraft(b,draft),c=normalizedChoices(choices),a=normalizedAssets(assets);
  return createHash('sha256').update(JSON.stringify({b,d,c,a})).digest('hex');
 }
+// The review receipt and local calendar must describe the same deterministic
+// plan, not merely two separately self-consistent digests.
+function planFromNormalized(b,d,c,a){
+ const plan={version:1,id:b.id,name:b.topic,schedule:b.schedule,video:a.video,covers:a.covers,platforms:{}};
+ for(const name of PLATFORMS){
+  const p=d.platforms[name],text=p.hooks[c[name]]+'\n'+p.body;
+  const covers=name==='bilibili'?['16x9']:name==='xhs'?['3x4']:['4x3','3x4'];
+  plan.platforms[name]=name==='bilibili'?{title:p.title,desc:text,tags:p.tags,covers}:{title:p.title,body:text,topics:p.tags,covers};
+ }
+ return plan;
+}
+export function planForReview(input,draft,choices,assets){
+ const b=normalizeBrief(input);
+ return planFromNormalized(b,validateDraft(b,draft),normalizedChoices(choices),normalizedAssets(assets));
+}
 export function exportPlan(projectRoot,input,draft,choices,assets,approvedHash,media=null){
  const b=normalizeBrief(input),d=validateDraft(b,draft),c=normalizedChoices(choices),a=normalizedAssets(assets);
  if(typeof approvedHash!=='string'||approvedHash!==reviewHash(b,d,c,a))throw new Error('Review current draft and approve again');
@@ -100,12 +115,7 @@ export function exportPlan(projectRoot,input,draft,choices,assets,approvedHash,m
   const abs=fs.realpathSync(path.join(dir,name)),rel=path.relative(dir,abs);
   if(!rel||rel.startsWith('..')||path.isAbsolute(rel)||!fs.statSync(abs).isFile())throw new Error('Asset outside project or missing');
  }
- const plan={version:1,id:b.id,name:b.topic,schedule:b.schedule,video:a.video,covers:a.covers,platforms:{}};
- for(const name of PLATFORMS){
-  const p=d.platforms[name],text=p.hooks[c[name]]+'\n'+p.body;
-  const covers=name==='bilibili'?['16x9']:name==='xhs'?['3x4']:['4x3','3x4'];
-  plan.platforms[name]=name==='bilibili'?{title:p.title,desc:text,tags:p.tags,covers}:{title:p.title,body:text,topics:p.tags,covers};
- }
+ const plan=planFromNormalized(b,d,c,a);
  // No overwrite, no publisher, no network. The upstream plugin must validate media and platform limits later.
  const planFile=path.join(dir,'publish.json'),receiptFile=path.join(dir,'xuan-review.json');
  if(fs.existsSync(planFile)||fs.existsSync(receiptFile))throw new Error('Existing plan or review receipt; no overwrite');

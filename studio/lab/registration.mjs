@@ -5,7 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
 import {assertManualConfig,PLATFORMS} from '../policy.mjs';
 import {createHash} from 'node:crypto';
-import {reviewHash} from './content.mjs';
+import {reviewHash,planForReview} from './content.mjs';
 import {verifyMediaManifest} from './media.mjs';
 const hub=fileURLToPath(new URL('../maitian/src/hub.mjs',import.meta.url));
 function validId(id){
@@ -23,7 +23,8 @@ export function readReviewed(projectRoot,id){
  if(fs.realpathSync(file)!==file||fs.realpathSync(receiptFile)!==receiptFile)throw new Error('Invalid project file');
  const plan=JSON.parse(fs.readFileSync(file,'utf8')),receipt=JSON.parse(fs.readFileSync(receiptFile,'utf8'));
  if(![1,2].includes(receipt.version)||receipt.planDigest!==createHash('sha256').update(JSON.stringify(plan)).digest('hex')||
- receipt.reviewHash!==reviewHash(receipt.brief,receipt.draft,receipt.choices,receipt.assets))throw new Error('Review integrity mismatch; create a new reviewed plan');
+ receipt.reviewHash!==reviewHash(receipt.brief,receipt.draft,receipt.choices,receipt.assets)||
+ JSON.stringify(plan)!==JSON.stringify(planForReview(receipt.brief,receipt.draft,receipt.choices,receipt.assets)))throw new Error('Review integrity mismatch; create a new reviewed plan');
  if(plan.version!==1||plan.id!==id||receipt.brief.id!==id||!plan.platforms||Object.keys(plan.platforms).length!==3||!PLATFORMS.every(p=>Object.hasOwn(plan.platforms,p)&&!plan.platforms[p].skip))throw new Error('Expected one reviewed Xuan three-platform plan');
  return {dir,plan,receipt};
 }

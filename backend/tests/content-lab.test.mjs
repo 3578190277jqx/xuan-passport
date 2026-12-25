@@ -135,3 +135,29 @@ test('same-age review never turns a date-only or impossible sampling timestamp i
   assert.equal(r.platforms.find(x=>x.platform==='bilibili').status,'comparable');
  }finally{try{db.close()}catch{}if(path.dirname(path.resolve(d))===path.resolve(tmpdir())&&path.basename(d).startsWith('xuan-review-'))fs.rmSync(d,{recursive:true,force:true});}
 });
+
+test('regenerated plan digest cannot substitute new content or assets for the approved review',async()=>{
+ const {createHash}=await import('node:crypto');
+ const {readReviewed}=await import('../../studio/lab/registration.mjs');
+ const root=fs.mkdtempSync(path.join(tmpdir(),'xuan-reviewed-'));
+ try{
+  const config=makeConfig(root,'a'.repeat(48)),b=normalizeBrief(brief),d=templateDraft(b),project=path.join(config.rootPath,b.id);
+  fs.mkdirSync(project,{recursive:true});fs.writeFileSync(path.join(root,'config.json'),JSON.stringify(config));
+  const a={video:'v.mp4',covers:{'3x4':'3.png','4x3':'4.png','16x9':'16.jpg'}},c={douyin:0,xhs:1,bilibili:0};
+  for(const f of [a.video,...Object.values(a.covers),'other.mp4'])fs.writeFileSync(path.join(project,f),'fixture');
+  const hash=reviewHash(b,d,c,a),original=exportPlan(config.rootPath,b,d,c,a,hash);
+  const planFile=path.join(project,'publish.json'),receiptFile=path.join(project,'xuan-review.json');
+  const receipt=JSON.parse(fs.readFileSync(receiptFile,'utf8'));
+  assert.deepEqual(readReviewed(config.rootPath,b.id).plan,original);
+  for(const edit of [p=>p.platforms.xhs.title='unreviewed title',p=>p.video='other.mp4',p=>p.schedule='2027-01-06T10:00:00.000Z',p=>p.platforms.douyin.body='unreviewed copy']){
+   const changed=structuredClone(original);edit(changed);
+   fs.writeFileSync(planFile,JSON.stringify(changed));
+   fs.writeFileSync(receiptFile,JSON.stringify({...receipt,planDigest:createHash('sha256').update(JSON.stringify(changed)).digest('hex')}));
+   assert.throws(()=>readReviewed(config.rootPath,b.id),/review|integrity/i);
+   assert.throws(()=>registerPlan(root,b.id,hash),/review|integrity/i);
+   assert.equal(fs.existsSync(path.join(root,'hub.db')),false);
+  }
+  fs.writeFileSync(planFile,JSON.stringify(original));fs.writeFileSync(receiptFile,JSON.stringify(receipt));
+  assert.equal(readReviewed(config.rootPath,b.id).receipt.reviewHash,hash);
+ }finally{if(path.dirname(path.resolve(root))===path.resolve(tmpdir())&&path.basename(root).startsWith('xuan-reviewed-'))fs.rmSync(root,{recursive:true,force:true});}
+});
