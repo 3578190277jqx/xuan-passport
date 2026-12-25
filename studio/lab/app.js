@@ -649,7 +649,7 @@ function drawOperations(){
   if(r.tasks.length){const task=node('div',undefined,'ops-tags');for(const t of r.tasks)task.append(node('span',(names[t.platform]||t.platform)+' · '+(taskLabels[t.state]||'未知'),'chip'));el.append(task)}
   if(r.stage==='registered'){
    const p=r.manualReceiptProgress;
-   el.append(node('p',p?'人工链接（本人报告，未核验）：'+p.recorded.length+'/'+(p.recorded.length+p.missing.length)+(p.missing.length?' · 待报告 '+p.missing.map(x=>names[x]||x).join(' / '):' · 全部已报告'):'人工链接记录暂不可用','note'));
+   el.append(node('p',p?'人工链接（本人报告，未核验）：'+p.recorded.length+'/'+(p.recorded.length+p.missing.length)+(p.missing.length?' · 待报告 '+p.missing.map(x=>names[x]||x).join(' / '):p.recorded.length?' · 全部已报告':' · 无需报告'):'人工链接记录暂不可用','note'));
   }
   if(r.manualReviews===null&&r.stage==='registered')el.append(node('p','人工复盘状态暂不可用','note'));
   for(const m of r.manualReviews??[]){

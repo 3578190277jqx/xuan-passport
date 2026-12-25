@@ -103,7 +103,16 @@ test('manually reported publication resolves overdue reminders without asserting
   const urls={douyin:'https://www.douyin.com/video/123456789',xhs:'https://www.xiaohongshu.com/explore/1234567890abcdef12345678',bilibili:'https://www.bilibili.com/video/BV1xx411c7mD'};
   const receipt=platform=>call('/api/workspace/receipt',{id:brief.id,hash:p.hash,platform,url:urls[platform],confirm:true},201);
   assert.equal((await board()).summary.overdue,1);
+  const setXhs=state=>{const db=new DatabaseSync(dbfile);try{db.prepare("UPDATE tasks SET state=? WHERE episode_id=? AND platform='xhs'").run(state,brief.id)}finally{db.close()}};
+  setXhs('skipped');
+  const skipped=await board();assert.deepEqual(skipped.rows[0].manualReceiptProgress,{recorded:[],missing:['bilibili','douyin']});
+  assert.equal(skipped.summary.manualReceiptMissing,2);
+  const skippedActions=await call('/api/operations/export',{days:7,scope:'actions'});
+  assert.ok(!skippedActions.csv.includes('"receipt-missing","xhs"'));
+  setXhs('planned');assert.equal((await board()).summary.manualReceiptMissing,3);
   await receipt('douyin');await receipt('xhs');
+  setXhs('skipped');assert.deepEqual((await board()).rows[0].manualReceiptProgress,{recorded:['douyin','xhs'],missing:['bilibili']});
+  setXhs('planned');
   assert.equal((await board()).summary.overdue,1);
   await receipt('bilibili');
   const b=await board(),r=b.rows[0];

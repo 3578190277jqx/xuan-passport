@@ -67,9 +67,11 @@ function rowFor(id,head,files,experiments,now,receipts){
  const schedule=b?.schedule??null,ms=Date.parse(schedule??''),day=Number.isFinite(ms)?dayKey(ms):null;
  const review=reviewDue(b,tasks,reviewed?.receipt.reviewHash,experiments,now);
  const manualReviews=stage==='registered'&&receipts?(receipts.get(id+'|'+reviewed.receipt.reviewHash)??[]).filter(r=>tasks.some(t=>t.platform===r.platform)):null;
- const manualReceiptProgress=manualReviews?receiptProgress(tasks.map(t=>t.platform),new Set(manualReviews.map(r=>r.platform))):null;
+ // A skipped platform has no outstanding publication/link requirement, but preserve any
+ // existing user-reported publication evidence if the upstream task was subsequently skipped.
+ const recorded=new Set(manualReviews?.map(r=>r.platform)??[]);
+ const manualReceiptProgress=manualReviews?receiptProgress(tasks.filter(t=>t.state!=='skipped'||recorded.has(t.platform)).map(t=>t.platform),recorded):null;
  // User-reported links resolve the scheduling reminder only; do not change upstream task states.
- const recorded=new Set(manualReceiptProgress?.recorded??[]);
  const complete=stage==='registered'&&tasks.length>0&&tasks.every(t=>terminal.has(t.state)||recorded.has(t.platform));
  const overdue=Number.isFinite(ms)&&now>ms&&!complete;
  return {manualReceiptProgress,manualReviews,id,topic:b?.topic??head?.topic??id,revision:head?.revision??null,schedule,day,draftSchedule:versionConflict?latest?.brief.schedule??null:null,stage,media,tasks,overdue,versionConflict,issue,review,experimentLinked:Boolean(b?.experiment),experimentId:b?.experiment?.id??null};
