@@ -17,6 +17,11 @@ test('draft has distinct platform variants with source references; invalid refer
  assert.throws(()=>validateDraft(b,{...d,platforms:{...d.platforms,douyin:{...d.platforms.douyin,factRefs:[99]}}}));
  assert.throws(()=>validateDraft(b,{...d,platforms:{...d.platforms,other:d.platforms.douyin}}));
 });
+test('draft schedules reject nonexistent calendar dates rather than silently moving publication',()=>{
+ for(const schedule of ['2027-02-29T08:30+08:00','2027-02-30T00:00:00Z','2027-04-31T12:00:00+08:00','2027-01-01T24:00:00Z','2027-02-28T08:30','2027-02-28 08:30+08:00'])assert.throws(()=>normalizeBrief({...brief,schedule}),/schedule/i,schedule);
+ assert.equal(normalizeBrief({...brief,schedule:'2028-02-29T08:30+08:00'}).schedule,'2028-02-29T00:30:00.000Z');
+ assert.equal(normalizeBrief({...brief,schedule:'2027-01-01T00:30:00.123+08:00'}).schedule,'2026-12-31T16:30:00.123Z');
+});
 test('local model request structured response; bad output is rejected without silent template fallback',async()=>{
  const b=normalizeBrief(brief),d=templateDraft(b);
  const requests=[];

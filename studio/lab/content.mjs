@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {PLATFORMS} from '../policy.mjs';
+import {explicitTime} from './calendar-time.mjs';
 const field=(v,min,max,name)=>{
  if(typeof v!=='string'||v.trim().length<min||[...v.trim()].length>max)throw new Error('Invalid '+name);
  return v.trim();
@@ -15,9 +16,9 @@ export function normalizeBrief(input){
  if(!Array.isArray(input.facts)||input.facts.length<1||input.facts.length>12)throw new Error('Enter 1–12 source facts');
  const facts=input.facts.map(f=>field(f,1,240,'fact'));
  if(!unique(facts))throw new Error('Duplicate source facts');
- const schedule=field(input.schedule,1,40,'schedule');
- if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.test(schedule)||!Number.isFinite(Date.parse(schedule)))throw new Error('Schedule requires explicit timezone');
-  const b={id,topic:field(input.topic,1,60,'topic'),audience:field(input.audience,1,100,'audience'),goal:field(input.goal,1,150,'goal'),facts,schedule:new Date(schedule).toISOString()};
+ const schedule=field(input.schedule,1,40,'schedule'),scheduleMs=explicitTime(schedule);
+ if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.test(schedule)||!Number.isFinite(scheduleMs))throw new Error('Schedule requires a real calendar date and explicit timezone');
+  const b={id,topic:field(input.topic,1,60,'topic'),audience:field(input.audience,1,100,'audience'),goal:field(input.goal,1,150,'goal'),facts,schedule:new Date(scheduleMs).toISOString()};
  if(input.experiment!==undefined){
   const e=input.experiment;
   if(!only(e,['id','style'])||typeof e.id!=='string'||!/^[a-f0-9]{64}$/.test(e.id)||!['question','direct'].includes(e.style))throw new Error('Invalid experiment reference');

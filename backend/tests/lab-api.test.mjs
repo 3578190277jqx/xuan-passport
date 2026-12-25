@@ -42,6 +42,11 @@ test('HTTP template → reviewed export → real upstream calendar registration,
  try{
   const d=await (await call('/api/draft',{brief,mode:'template'})).json();
   const data={...d,choices:{douyin:0,xhs:1,bilibili:0},assets};
+  const invalid={...data,brief:{...d.brief,schedule:'2027-02-30T00:00:00Z'}};
+  assert.equal((await call('/api/draft',{brief:invalid.brief,mode:'template'})).status,400);
+  assert.equal((await call('/api/preview',invalid)).status,400);
+  assert.equal((await call('/api/workspace/save',{...invalid,expectedRevision:0})).status,400);
+  assert.equal(fs.existsSync(path.join(runtime,'lab-drafts.db')),false);
   const pv=await resJson(await call('/api/preview',data),200);
   assert.equal((await call('/api/export',{...data,hash:pv.hash,confirm:false})).status,400);
   assert.equal((await call('/api/export',{...data,hash:pv.hash,mediaHash:pv.media.hash,confirm:true})).status,201);
