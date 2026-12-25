@@ -31,6 +31,17 @@ node setup.mjs
 node login.mjs
 ```
 
+For a new independent monitor runtime outside the source checkout (Windows PowerShell), set **both** paths before setup and use the same environment when starting the monitor, login or doctor:
+
+```powershell
+$env:MAITIAN_CONFIG = 'D:\XuanMonitorData\config.json'
+$env:MAITIAN_DB = 'D:\XuanMonitorData\hub.db'
+node setup.mjs
+```
+
+Setup creates only the selected configuration, assigns a new external configuration an absolute dedicated Chrome profile beside it and never overwrites an existing config/token. The database and profile are not created by setup; existing configurations are not migrated. Keep this runtime private, outside version control. Do not use a new runtime to replace an existing account history.
+
+
 在专用 Chrome 窗口手动登录自己的创作者后台与网页版，平台登录及验证由本人完成。然后填写本机局域网地址：
 
 ```powershell
