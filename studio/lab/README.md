@@ -158,3 +158,7 @@ Before recording the first observation for a current public-link revision, use t
 ### 导出人工观察记录
 
 在当前链接的人工运营复盘中，点击“导出当前链接观察记录 CSV”。导出该链接版本的所有本人录入观察（按实际观察时间升序，上限 10000 条；超限拒绝而不截断），保留实际发布时间、观察时间、作品 ID、审核哈希、播放/阅读、互动指标与未知值。旧链接版本不会混入，链接变化时返回冲突并要求刷新；不包含公开作品链接、账号信息或本地路径，不访问平台、不修改数据。CSV 仅是本人记录，未经平台独立核验。
+
+### Interrupted export recovery
+
+If an export was interrupted after a complete v2 `xuan-review.json` was saved but before `publish.json` exists, reopen the same draft, preflight the same media, explicitly confirm and export again. The Lab will recreate only the missing plan when the original approved content, choices, schedule and media manifest match exactly; the original receipt is preserved byte-for-byte. Registration is refused while either file is missing. If the receipt is damaged, the content or media has changed, or a partial/existing plan is present, recovery will not overwrite anything; keep the original files and use a new work ID for a different review. No upload or publication is performed.

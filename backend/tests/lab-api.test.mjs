@@ -50,6 +50,26 @@ test('HTTP template → reviewed export → real upstream calendar registration,
   const pv=await resJson(await call('/api/preview',data),200);
   assert.equal((await call('/api/export',{...data,hash:pv.hash,confirm:false})).status,400);
   assert.equal((await call('/api/export',{...data,hash:pv.hash,mediaHash:pv.media.hash,confirm:true})).status,201);
+  // Simulate interruption immediately after the receipt was written, before publish.json.
+  const receiptPath=path.join(dir,'xuan-review.json'),planPath=path.join(dir,'publish.json');
+  const originalReceipt=fs.readFileSync(receiptPath),originalPlan=fs.readFileSync(planPath);fs.unlinkSync(planPath);
+  assert.equal((await call('/api/register',{id:brief.id,hash:pv.hash,confirm:true})).status,400);
+  assert.equal(fs.existsSync(path.join(runtime,'hub.db')),false);
+  const altered=structuredClone(data);altered.draft.platforms.douyin.title='Different content';
+  const changed=await resJson(await call('/api/preview',altered),200);
+  assert.equal((await call('/api/export',{...altered,hash:changed.hash,mediaHash:changed.media.hash,confirm:true})).status,400);
+  assert.equal(fs.existsSync(planPath),false);assert.deepEqual(fs.readFileSync(receiptPath),originalReceipt);
+  const invalidReceipt=JSON.parse(originalReceipt);invalidReceipt.media.hash='0'.repeat(64);fs.writeFileSync(receiptPath,JSON.stringify(invalidReceipt));
+  const alteredReceipt=fs.readFileSync(receiptPath);assert.equal((await call('/api/export',{...data,hash:pv.hash,mediaHash:pv.media.hash,confirm:true})).status,400);
+  assert.equal(fs.existsSync(planPath),false);assert.deepEqual(fs.readFileSync(receiptPath),alteredReceipt);fs.writeFileSync(receiptPath,originalReceipt);
+  const cover=path.join(dir,assets.covers['16x9']),coverBytes=fs.readFileSync(cover);fs.appendFileSync(cover,Buffer.from('synthetic changed media'));
+  const newMedia=await resJson(await call('/api/preview',data),200);assert.equal(newMedia.media.ok,true);assert.notEqual(newMedia.media.hash,pv.media.hash);
+  assert.equal((await call('/api/export',{...data,hash:newMedia.hash,mediaHash:newMedia.media.hash,confirm:true})).status,400);
+  assert.equal(fs.existsSync(planPath),false);assert.deepEqual(fs.readFileSync(receiptPath),originalReceipt);fs.writeFileSync(cover,coverBytes);
+  assert.equal((await call('/api/export',{...data,hash:pv.hash,mediaHash:pv.media.hash,confirm:false})).status,400);
+  assert.equal((await call('/api/export',{...data,hash:pv.hash,mediaHash:pv.media.hash,confirm:true})).status,201);
+  assert.deepEqual(fs.readFileSync(receiptPath),originalReceipt);assert.deepEqual(fs.readFileSync(planPath),originalPlan);
+  assert.equal(fs.existsSync(path.join(runtime,'hub.db')),false);
   const missing=await resJson(await call('/api/workspace/distribution',{id:'nonexistent',hash:pv.hash}),200);
   assert.equal(missing.status,'not_exported');
   const pending=await resJson(await call('/api/workspace/distribution',{id:brief.id,hash:pv.hash}),200);

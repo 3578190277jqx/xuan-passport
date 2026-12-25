@@ -119,10 +119,17 @@ export function exportPlan(projectRoot,input,draft,choices,assets,approvedHash,m
  const plan=planFromNormalized(b,d,c,a);
  // No overwrite, no publisher, no network. The upstream plugin must validate media and platform limits later.
  const planFile=path.join(dir,'publish.json'),receiptFile=path.join(dir,'xuan-review.json');
- if(fs.existsSync(planFile)||fs.existsSync(receiptFile))throw new Error('Existing plan or review receipt; no overwrite');
+ if(fs.existsSync(planFile))throw new Error('Existing plan; no overwrite');
  const receipt={version:media?2:1,...(media?{media}:{}),reviewHash:approvedHash,planDigest:createHash('sha256').update(JSON.stringify(plan)).digest('hex'),reviewedAt:new Date().toISOString(),brief:b,draft:d,choices:c,assets:a};
- // If interrupted between writes, registration fails closed rather than guessing.
- fs.writeFileSync(receiptFile,JSON.stringify(receipt,null,2)+'\n',{flag:'wx'});
+ // If the first write completed but the plan did not, permit only an explicit
+ // re-review of the identical v2 receipt and media manifest. Never replace the
+ // receipt, reconstruct a different plan, or recover a partial existing plan.
+ if(fs.existsSync(receiptFile)){
+  const st=fs.lstatSync(receiptFile);
+  if(!media||!st.isFile()||st.isSymbolicLink()||fs.realpathSync(receiptFile)!==receiptFile)throw new Error('Existing or invalid review receipt; no overwrite');
+  const stored=JSON.parse(fs.readFileSync(receiptFile,'utf8'));
+  if(!stored||typeof stored.reviewedAt!=='string'||!Number.isFinite(Date.parse(stored.reviewedAt))||JSON.stringify({...stored,reviewedAt:receipt.reviewedAt})!==JSON.stringify(receipt))throw new Error('Interrupted export differs from current review or media; use a new project ID');
+ }else fs.writeFileSync(receiptFile,JSON.stringify(receipt,null,2)+'\n',{flag:'wx'});
  fs.writeFileSync(planFile,JSON.stringify(plan,null,2)+'\n',{flag:'wx'});
  return plan;
 }
