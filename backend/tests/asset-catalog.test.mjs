@@ -62,3 +62,16 @@ test('demo cannot prepare a real asset directory',async()=>withCatalog(async({pr
  assert.equal((await call({id:'demo-must-not-create',confirm:true},{},'/api/assets/prepare')).status,403);
  assert.equal(fs.existsSync(path.join(projectRoot,'demo-must-not-create')),false);
 },true));
+
+test('explicit project subfolder browsing returns only selectable relative media paths and never follows links',async()=>withCatalog(async({runtime,dir,projectRoot,call})=>{
+ const folder='media/\u89c6\u9891',selected=path.join(dir,'media','\u89c6\u9891');fs.mkdirSync(selected,{recursive:true});
+ fs.writeFileSync(path.join(dir,'root.mp4'),'root');fs.writeFileSync(path.join(selected,'clip.mp4'),'clip');fs.writeFileSync(path.join(selected,'cover.png'),'cover');
+ fs.mkdirSync(path.join(selected,'deeper'));fs.writeFileSync(path.join(selected,'deeper','not-scanned.mp4'),'x');
+ const outside=path.join(projectRoot,'other');fs.mkdirSync(outside);fs.writeFileSync(path.join(outside,'private.mp4'),'private');
+ fs.symlinkSync(outside,path.join(dir,'media','linked'),'junction');fs.symlinkSync(outside,path.join(selected,'linked.mp4'),'junction');
+ const root=await(await call({id:'test-work'})).json();assert.deepEqual(root.files,[{name:'root.mp4',kind:'video',size:4}]);
+ const response=await call({id:'test-work',folder});assert.equal(response.status,200);const nested=await response.json();assert.deepEqual(nested.files,[{name:folder+'/clip.mp4',kind:'video',size:4},{name:folder+'/cover.png',kind:'cover',size:5}]);assert.equal(nested.state,'ready');assert.ok(!JSON.stringify(nested).includes(runtime));
+ for(const invalid of ['../other','/media','media//nested','media/..','media\\nested','C:/media','.hidden','media/con','media/name.','media/name ',3,null])assert.equal((await call({id:'test-work',folder:invalid})).status,400,String(invalid));
+ for(const missing of ['media/linked','media/linked/deeper','media/missing']){const r=await call({id:'test-work',folder:missing});assert.equal(r.status,200);assert.deepEqual(await r.json(),{state:'missing_folder',files:[],truncated:false});}
+ assert.equal(fs.existsSync(path.join(dir,'media','missing')),false);assert.equal(fs.existsSync(path.join(runtime,'hub.db')),false);
+}));

@@ -98,13 +98,23 @@ export function quickMedia(projectRoot,id,assets,media=null){
 }
 
 // Discovery only: never probe, open or copy media bytes until explicit review.
-export function catalogMedia(projectRoot,id){
+export function catalogMedia(projectRoot,id,folder=''){
+ if(typeof folder!=='string'||folder.length>256)throw Error('Invalid asset subfolder');
+ const segments=folder?folder.split('/'):[];
+ if(segments.length>8||segments.some(x=>!x||x.length>128||x.startsWith('.')||/[. ]$/.test(x)||!/^[-\p{L}\p{N}_ .]+$/u.test(x)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(x)))throw Error('Invalid asset subfolder');
  if(typeof id!=='string'||!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id))throw Error('Invalid project ID');
  let dir;
  try{
   if(fs.lstatSync(path.join(projectRoot,id)).isSymbolicLink())return {state:'missing_project',files:[],truncated:false};
   dir=basePath(projectRoot,id);
  }catch{return {state:'missing_project',files:[],truncated:false};}
+ // A user must name one directory explicitly. Never recurse, and reject a
+ // symlink/junction at each component before enumerating any names.
+ for(const segment of segments){
+  const candidate=path.join(dir,segment);
+  try{const st=fs.lstatSync(candidate);if(!st.isDirectory()||st.isSymbolicLink()||fs.realpathSync(candidate)!==candidate)throw Error('Invalid folder');dir=candidate;}
+  catch{return {state:'missing_folder',files:[],truncated:false};}
+ }
  const files=[];let scanned=0,truncated=false;
  let reader;
  try{
@@ -118,7 +128,7 @@ export function catalogMedia(projectRoot,id){
    try{
     const candidate=path.join(dir,name),st=fs.lstatSync(candidate);
     if(st.isSymbolicLink()||!st.isFile()||!st.size||st.size>caps[kind]||fs.realpathSync(candidate)!==candidate)continue;
-    files.push({name,kind,size:st.size});
+    files.push({name:folder?folder+'/'+name:name,kind,size:st.size});
    }catch{/* Concurrent removal or inaccessible file: not a candidate. */}
   }
  }catch{return {state:'unavailable',files:[],truncated:false};}

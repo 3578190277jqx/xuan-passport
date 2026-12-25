@@ -45,7 +45,7 @@ export function createLabHandler({token,demoOnly=false,runtimeRoot=resolveRuntim
    }
    if(req.url==='/api/assets/list'){
     if(demoOnly)return send(403,{error:'Demo cannot access local assets'});
-    return send(200,catalogMedia(projectRoot,body.id));
+    return send(200,catalogMedia(projectRoot,body.id,body.folder));
    }
    if(req.url.startsWith('/api/experiments/')){
     if(demoOnly)return send(403,{error:'Demo cannot access live experiments'});

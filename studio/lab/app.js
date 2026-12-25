@@ -121,7 +121,7 @@ async function refreshProjects(){
 function restoreForm(r){
  const b=r.brief;
  for(const k of ['id','topic','audience','goal'])$(k).value=b[k];
- clearAssetCatalog();
+ $('assetFolder').value='';clearAssetCatalog();
  $('facts').value=b.facts.join('\n');
  $('schedule').value=new Date(Date.parse(b.schedule)+8*3600000).toISOString().slice(0,16);
  $('video').value=r.assets.video;$('cover3').value=r.assets.covers['3x4'];$('cover4').value=r.assets.covers['4x3'];$('cover16').value=r.assets.covers['16x9'];
@@ -719,7 +719,7 @@ refreshOperations();
 // Asset candidates are not approved media; selecting one invalidates an existing review.
 let assetSeq=0,assetProject=null;
 function clearAssetCatalog(){
- assetSeq++;assetProject=null;$('assetResults').replaceChildren();$('assetScan').disabled=demo;
+ assetSeq++;assetProject=null;$('assetResults').replaceChildren();$('assetScan').disabled=demo;$('assetFolder').disabled=demo;
  status('assetStatus',demo?'演示模式不读取本地素材。':'点击查找后选择当前作品素材。');
 }
 function assignAsset(expectedId,field,name){
@@ -728,9 +728,9 @@ function assignAsset(expectedId,field,name){
  status('assetStatus','已选择 '+name+'；请重新预检及审核。');
 }
 $('assetScan').addEventListener('click',async()=>{
- const id=$('id').value,seq=++assetSeq;assetProject=null;$('assetResults').replaceChildren();$('assetScan').disabled=true;status('assetStatus','正在检查当前作品目录…');
+ const id=$('id').value,folder=$('assetFolder').value,seq=++assetSeq;assetProject=null;$('assetResults').replaceChildren();$('assetScan').disabled=true;status('assetStatus','正在检查当前作品目录…');
  try{
-  const result=await api('/api/assets/list',{id});if(seq!==assetSeq||$('id').value!==id)return;
+  const result=await api('/api/assets/list',{id,folder});if(seq!==assetSeq||$('id').value!==id||$('assetFolder').value!==folder)return;
   assetProject=id;
   if(result.state==='missing_project'){
    status('assetStatus','\u5f53\u524d\u4f5c\u54c1\u76ee\u5f55\u5c1a\u672a\u51c6\u5907\u6216\u4e0d\u53ef\u7528\u3002',true);
@@ -751,6 +751,7 @@ $('assetScan').addEventListener('click',async()=>{
    }
    return;
   }
+  if(result.state==='missing_folder'){status('assetStatus','\u5b50\u76ee\u5f55\u4e0d\u5b58\u5728\u6216\u4e0d\u53ef\u7528\uff0c\u8bf7\u6838\u5bf9\u5f53\u524d\u4f5c\u54c1\u4e2d\u7684\u8def\u5f84\u3002',true);return;}
   if(result.state!=='ready'){status('assetStatus','\u65e0\u6cd5\u8bfb\u53d6\u76ee\u5f55\u3002',true);return;}
   if(!result.files.length){status('assetStatus','尚无符合命名和大小要求的候选素材；没有上传任何文件。');return;}
   status('assetStatus',result.files.length+' 个素材候选'+(result.truncated?'（仅显示有限结果，可手动输入文件名）':'')+'，待正式预检。');
@@ -766,7 +767,8 @@ $('assetScan').addEventListener('click',async()=>{
   }
  }catch(e){if(seq===assetSeq)status('assetStatus',e.message,true)}finally{if(seq===assetSeq)$('assetScan').disabled=demo}
 });
-$('id').addEventListener('input',clearAssetCatalog);
+$('id').addEventListener('input',()=>{$('assetFolder').value='';clearAssetCatalog()});
+$('assetFolder').addEventListener('input',clearAssetCatalog);
 clearAssetCatalog();
 
 let manualCompareSeq=0,manualReportReady=false,manualExportBusy=false;

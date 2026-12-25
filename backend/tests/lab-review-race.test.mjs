@@ -13,10 +13,11 @@ function setup({deferOps=false}={}){
   set textContent(v){this._textContent=v;this.children=[];} get textContent(){return this._textContent;}
   addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}
   fire(type){return Promise.all((this.listeners[type]??[]).map(fn=>fn({target:this})))}
+  dispatchEvent(event){this.fire(event.type);return true;}
   replaceChildren(...children){this.children=children;} append(...children){this.children.push(...children);} setAttribute(){} scrollIntoView(){} checkValidity(){return true} remove(){} click(){if(this.download)downloads.push({filename:this.download,blob:blobs.get(this.href)})}
  }
  const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id)};
- const ctx=vm.createContext({document:{getElementById:el,querySelector:s=>s.startsWith('meta')?{content:s.includes('demo')?'false':'synthetic'}:el('main'),createElement:()=>new Element(),body:new Element()},Blob,URL:{createObjectURL:b=>{const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:u=>blobs.delete(u)},setTimeout:fn=>fn(),register:el('register'),queueMicrotask,window:{confirm:()=>true},MutationObserver:class{observe(){}},Option:class{},fetch:async(route,init)=>{
+ const ctx=vm.createContext({document:{getElementById:el,querySelector:s=>s.startsWith('meta')?{content:s.includes('demo')?'false':'synthetic'}:el('main'),createElement:()=>new Element(),body:new Element()},Blob,URL:{createObjectURL:b=>{const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:u=>blobs.delete(u)},setTimeout:fn=>fn(),register:el('register'),queueMicrotask,Event:class{constructor(type){this.type=type}},window:{confirm:()=>true},MutationObserver:class{observe(){}},Option:class{},fetch:async(route,init)=>{
   const body=JSON.parse(init.body);calls.push(route);
   if((deferOps&&route==='/api/operations/board')||['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/workspace/metrics','/api/operations/export','/api/workspace/save','/api/workspace/load','/api/compare','/api/experiments/capture','/api/assets/list','/api/assets/prepare'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true,status=ok?200:500)=>resolve({ok,status,json:async()=>data})}));
   const data=route==='/api/experiments/list'?{cards:[]}:route==='/api/workspace/list'?{projects:[]}:{source:'live',days:body.days,unavailableSources:[],summary:{},calendar:[],rows:[]};
@@ -391,4 +392,16 @@ test('missing asset folder offers explicit preparation and ignores a late result
  const next=h.el('assetScan').fire('click');h.request('/api/assets/list').resolve({state:'missing_project',files:[],truncated:false});await next;
  const prepareNext=button().fire('click');h.request('/api/assets/prepare').resolve({id:'other-work',created:true,location:'projects/other-work'});await prepareNext;
  assert.ok(h.el('assetStatus').textContent.includes('projects/other-work'));assert.equal(h.el('assetResults').children.length,0);assert.equal(h.el('assetScan').disabled,false);
+});
+
+test('selecting a project subfolder invalidates an older catalog request and assigns the full relative media path',async()=>{
+ const h=setup();h.el('id').value='synthetic';await h.el('id').fire('input');
+ h.el('assetFolder').value='media/first';await h.el('assetFolder').fire('input');
+ const first=h.el('assetScan').fire('click'),old=h.request('/api/assets/list');assert.deepEqual(old.body,{id:'synthetic',folder:'media/first'});
+ h.el('assetFolder').value='media/second';await h.el('assetFolder').fire('input');
+ const second=h.el('assetScan').fire('click'),fresh=h.request('/api/assets/list');assert.deepEqual(fresh.body,{id:'synthetic',folder:'media/second'});
+ fresh.resolve({state:'ready',truncated:false,files:[{name:'media/second/clip.mp4',kind:'video',size:10}]});await second;
+ old.resolve({state:'ready',truncated:false,files:[{name:'media/first/old.mp4',kind:'video',size:10}]});await first;
+ const flatten=e=>[e,...e.children.flatMap(flatten)],items=flatten(h.el('assetResults'));assert.ok(items.some(e=>e.textContent==='media/second/clip.mp4'));assert.ok(!items.some(e=>e.textContent==='media/first/old.mp4'));
+ const select=items.find(e=>e.textContent==='\u9009\u4e3a\u89c6\u9891');assert.ok(select);vm.runInContext("brief={id:'synthetic',facts:[]};draft={platforms:{}};$('preview').disabled=false;",h.ctx);await h.approve('before-asset');await select.fire('click');assert.equal(h.el('video').value,'media/second/clip.mp4');assert.equal(h.el('export').disabled,true);
 });

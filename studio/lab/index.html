@@ -81,6 +81,7 @@
 <div class="divider"></div><h2>03 / 审核版本并导出</h2><p class="muted">将真实素材放进 studio/runtime/projects/&lt;作品编号&gt;，填写相对文件名；导出只创建 publish.json，不发布。</p>
 <div class="asset-picker">
  <div class="row"><div><strong>本地素材库 / ASSETS</strong><p class="note">按当前作品编号查找本地 MP4、PNG、JPG 素材，不读取其他作品，不上传文件。</p></div><button id="assetScan" type="button">查找素材</button></div>
+ <label class="inputlabel">子目录（可选，相对于当前作品）<input id="assetFolder" type="text" maxlength="256" placeholder="media/covers" autocomplete="off"></label>
  <p id="assetStatus" class="status" role="status">点击查找后选择要使用的素材。</p>
  <div id="assetResults" class="asset-results"></div>
 </div>

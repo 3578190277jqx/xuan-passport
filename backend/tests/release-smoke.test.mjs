@@ -21,7 +21,7 @@ test('isolated release shows the same draft, review and registered plan across L
  delete env.XUAN_SYNC;delete env.XUAN_BADGES;
  const setup=spawnSync(process.execPath,[fileURLToPath(new URL('../setup.mjs',import.meta.url))],{env,encoding:'utf8',windowsHide:true});
  const cfg=makeConfig(runtime,'a'.repeat(48)),token='synthetic-lab-smoke',brief={id:'synthetic-release',topic:'PRIVATE_SYNTHETIC_TITLE',audience:'Students',goal:'Explain',facts:['Synthetic source only'],schedule:new Date(Date.now()+86400000).toISOString()};
- const assets={video:'video.mp4',covers:{'3x4':'3x4.png','4x3':'4x3.png','16x9':'16x9.jpg'}},choices={douyin:0,xhs:1,bilibili:0};
+ const assets={video:'media/video.mp4',covers:{'3x4':'media/3x4.png','4x3':'media/4x3.png','16x9':'media/16x9.jpg'}},choices={douyin:0,xhs:1,bilibili:0};
  let lab,monitor,closed,root;
  try{
   assert.equal(setup.status,0,setup.stderr);const monitorCfg=JSON.parse(fs.readFileSync(env.MAITIAN_CONFIG,'utf8'));
@@ -45,7 +45,8 @@ test('isolated release shows the same draft, review and registered plan across L
   const board=()=>call('/api/operations/board',{days:7});
   const compareOps=async()=>{const b=await board(),o=await get('/api/operations');for(const k of ['total','drafts','exported','attention','platformAttention','overdue','reviewDue'])assert.equal(o[k],b.summary[k],k);return b;};
   const empty=await compareOps();assert.equal(empty.summary.total,0);assert.equal((await get('/api/widget')).studio,null);
-  assert.equal(fs.existsSync(project),false);await call('/api/assets/prepare',{id:brief.id,confirm:true},201);makeMedia(project,assets);
+  assert.equal(fs.existsSync(project),false);await call('/api/assets/prepare',{id:brief.id,confirm:true},201);fs.mkdirSync(path.join(project,'media'));makeMedia(project,assets);
+  const catalog=await call('/api/assets/list',{id:brief.id,folder:'media'});assert.equal(catalog.state,'ready');assert.deepEqual(catalog.files.map(x=>x.name).sort(),[assets.video,...Object.values(assets.covers)].sort());
   const d=await call('/api/draft',{brief,mode:'template'}),data={brief:d.brief,draft:d.draft,assets,choices};
   const saved=await call('/api/workspace/save',{...data,expectedRevision:0},201);assert.equal(saved.revision,1);assert.equal((await compareOps()).summary.drafts,1);
   const preview=await call('/api/preview',{...data,expectedRevision:1});assert.equal(preview.media.ok,true);
