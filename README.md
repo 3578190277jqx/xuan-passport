@@ -65,6 +65,9 @@ node doctor.mjs
 
 **Independent monitor verification:** keep the regular device endpoint on port 8787. In an isolated checkout with a separate synthetic config/database, set `XUAN_WIDGET_HOST=127.0.0.1`, `XUAN_WIDGET_PORT=0` for an OS-assigned free port (or another fixed local port), and clear `XUAN_SYNC` and `XUAN_BADGES`. Run `node src/xuan-monitor.mjs --serve`; the console prints the actual listening port. In a second terminal with the same isolated config, set `XUAN_WIDGET_PORT` to that printed port and run `node doctor.mjs --check-widget`. Alternative ports reject LAN binding and enabled collection, and the normal endpoint retains its default. Stop only the isolated process with Ctrl+C; never point a candidate at production data. Empty synthetic data correctly reports unavailable; the CLI regression test seeds its own synthetic database.
 
+For a repeatable cross-component release acceptance, from `backend/` run `node --test tests/release-smoke.test.mjs` (Node.js, FFmpeg/ffprobe, initialized pinned submodule). It creates its own temporary monitor config, synthetic follower SQLite data and media, starts the actual isolated monitor CLI alongside a loopback Lab handler, verifies reviewed export and duplicate-safe local registration, checks both widget schemas and operation totals, and cleans up. This is not a physical-device or real-account acceptance test.
+
+
 
 
 诊断只通过带 token 的 GET /api/health 读取状态和时间，独立于 /api/widget，不显示粉丝数、账号、私信、token 或本地路径。Collection 为 paused 表示未启用新采集；Widget 为 unavailable 时可分别定位抖音、小红书的快照问题。fresh=新鲜，stale=可用但过时，expired=超过有效期，missing=暂无记录，invalid=坏数据或时间，unavailable=最近检查未获取到角标。粉丝快照跨北京时间日期或超过12小时变旧，超过36小时失效；消息角标超过30分钟失效。诊断不启动浏览器、不会写入数据，也不会将未知误作0。旧版服务需在方便时重启后才能使用此命令。
