@@ -16,7 +16,7 @@ function setup({deferOps=false}={}){
   replaceChildren(...children){this.children=children;} append(...children){this.children.push(...children);} setAttribute(){} scrollIntoView(){} checkValidity(){return true} remove(){} click(){if(this.download)downloads.push({filename:this.download,blob:blobs.get(this.href)})}
  }
  const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id)};
- const ctx=vm.createContext({document:{getElementById:el,querySelector:s=>s.startsWith('meta')?{content:s.includes('demo')?'false':'synthetic'}:el('main'),createElement:()=>new Element(),body:new Element()},Blob,URL:{createObjectURL:b=>{const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:u=>blobs.delete(u)},setTimeout:fn=>fn(),register:el('register'),queueMicrotask,MutationObserver:class{observe(){}},Option:class{},fetch:async(route,init)=>{
+ const ctx=vm.createContext({document:{getElementById:el,querySelector:s=>s.startsWith('meta')?{content:s.includes('demo')?'false':'synthetic'}:el('main'),createElement:()=>new Element(),body:new Element()},Blob,URL:{createObjectURL:b=>{const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:u=>blobs.delete(u)},setTimeout:fn=>fn(),register:el('register'),queueMicrotask,window:{confirm:()=>true},MutationObserver:class{observe(){}},Option:class{},fetch:async(route,init)=>{
   const body=JSON.parse(init.body);calls.push(route);
   if((deferOps&&route==='/api/operations/board')||['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/workspace/metrics','/api/operations/export','/api/workspace/save','/api/workspace/load','/api/compare','/api/experiments/capture'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true,status=ok?200:500)=>resolve({ok,status,json:async()=>data})}));
   const data=route==='/api/experiments/list'?{cards:[]}:route==='/api/workspace/list'?{projects:[]}:{source:'live',days:body.days,unavailableSources:[],summary:{},calendar:[],rows:[]};
@@ -354,4 +354,27 @@ test('manual comparison explains mismatched observation age instead of displayin
  const texts=descendants(h.el('manualComparison')).map(e=>e.textContent);
  assert.ok(texts.some(v=>v.includes('3 '+String.fromCodePoint(0x5c0f,0x65f6))));
  assert.ok(!texts.some(v=>v.includes(String.fromCodePoint(0x64ad,0x653e,0x5dee,0x503c))));
+});
+
+test('operations draft shortcut cannot race a save, and resumes after the library is idle',async()=>{
+ const h=setup();await new Promise(setImmediate);
+ const board={source:'live',summary:{},calendar:[],rows:[{id:'another',topic:'Other draft',revision:1,stage:'draft',media:{state:'missing'},flags:['draft'],tasks:[]}]};
+ h.el('opsFilter').value='all';vm.runInContext('operations='+JSON.stringify(board)+';drawOperations()',h.ctx);
+ const flatten=e=>[e,...e.children.flatMap(flatten)],open=flatten(h.el('opsRows')).find(e=>e.textContent==='\u6253\u5f00\u6700\u65b0\u8349\u7a3f');assert.ok(open);
+ const saving=h.el('saveDraft').fire('click'),save=h.request('/api/workspace/save');
+ const before=h.calls.filter(r=>r==='/api/workspace/load').length;
+ const blocked=open.fire('click');await new Promise(setImmediate);
+ assert.equal(h.calls.filter(r=>r==='/api/workspace/load').length,before,'must not load a different draft while save is pending');
+ await blocked;assert.equal(vm.runInContext('libraryBusy',h.ctx),true);
+ save.resolve({id:'synthetic',revision:1,created:true});await new Promise(setImmediate);
+ h.request('/api/workspace/load').resolve({latestRevision:1,history:[{revision:1,updatedAt:'2026-12-24T00:00:00Z'}]});await saving;
+ assert.equal(vm.runInContext('libraryBusy',h.ctx),false);
+ vm.runInContext('operations='+JSON.stringify(board)+';drawOperations()',h.ctx);
+ const ready=flatten(h.el('opsRows')).find(e=>e.textContent==='\u6253\u5f00\u6700\u65b0\u8349\u7a3f');
+ const loading=ready.fire('click');await new Promise(setImmediate);
+ const request=h.request('/api/workspace/load');assert.equal(request.body.id,'another');
+ const count=h.calls.filter(r=>r==='/api/workspace/load').length;
+ await ready.fire('click');assert.equal(h.calls.filter(r=>r==='/api/workspace/load').length,count);
+ request.resolve({error:'synthetic unavailable'},false,404);await loading;
+ assert.equal(vm.runInContext('libraryBusy',h.ctx),false);assert.equal(vm.runInContext('loadedProject',h.ctx),'synthetic');
 });

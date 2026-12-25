@@ -91,6 +91,7 @@ function syncLibrary(){
  $('saveDraft').disabled=demo||libraryBusy||!draft||archivedCurrent||$('generate').disabled;
  $('archiveDraft').disabled=demo||libraryBusy||!activeHeads.some(p=>p.id===$('savedProject').value)||$('generate').disabled;
  $('archivedProject').disabled=demo||libraryBusy;
+ $('savedProject').disabled=demo||libraryBusy;$('savedVersion').disabled=demo||libraryBusy;
  $('unarchiveDraft').disabled=demo||libraryBusy||!archiveHeads.some(p=>p.id===$('archivedProject').value)||$('generate').disabled;
  $('loadProject').disabled=demo||libraryBusy||!$('savedProject').value||$('generate').disabled;
  $('loadVersion').disabled=demo||libraryBusy||!$('savedVersion').value||$('savedProject').value!==loadedProject||$('generate').disabled;
@@ -151,16 +152,19 @@ async function reconcileDistribution(r){
   }
  }catch(e){if(epoch===reviewEpoch)status('exportstatus','无法核对已导出的计划：'+e.message,true)}
 }
-async function loadRevision(id,revision){
+async function loadRevision(id,revision,refresh=false){
+ if(demo||libraryBusy||$('generate').disabled)return false;
  if(draft&&libSnapshot()!==savedSnapshot&&!window.confirm('当前草稿有未保存的修改。确定载入其他版本？'))return;
  clearRevisionDiff();libraryBusy=true;syncLibrary();
  const snapshot=libSnapshot(),form=JSON.stringify(currentBrief());
  try{
+  if(refresh)await refreshProjects();
   const r=await api('/api/workspace/load',{id,...(revision===undefined?{}:{revision})});
   if(snapshot!==libSnapshot()||form!==JSON.stringify(currentBrief()))throw new Error('当前编辑已改变，请重新载入。');
   restoreForm(r);await reconcileDistribution(r);
   libraryStatus('已载入 v'+r.revision+'，需要重新审核。旧版本可以另存为新版本。');
- }catch(e){libraryStatus(e.message,true)}finally{libraryBusy=false;syncLibrary()}
+  return true;
+ }catch(e){libraryStatus(e.message,true);return false}finally{libraryBusy=false;syncLibrary()}
 }
 let diffRequest=0;
 function clearRevisionDiff(){diffRequest++;$('revisionDiff').replaceChildren()}
@@ -669,7 +673,7 @@ function drawOperations(){
   if(r.review)el.append(node('p','实验复盘：'+(opsReview[r.review.state]||'待核')+(r.review.dueAt?' · '+new Date(r.review.dueAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}):''),'note'));
   if(b.source==='live'&&!demo){
    const actions=node('div',undefined,'ops-tags');
-   if(r.revision){const open=node('button','打开最新草稿');open.addEventListener('click',async()=>{if(operations!==b)return;await refreshProjects();if(operations!==b)return;$('savedProject').value=r.id;await loadRevision(r.id);$('library-title').scrollIntoView({behavior:'smooth'})});actions.append(open);}
+   if(r.revision){const open=node('button','打开最新草稿');open.addEventListener('click',async()=>{if(operations!==b)return;if(await loadRevision(r.id,undefined,true))$('library-title').scrollIntoView({behavior:'smooth'})});actions.append(open);}
    if(r.experimentId){const review=node('button','跳到实验复盘');review.addEventListener('click',async()=>{if(operations!==b)return;await refreshExperiments(r.experimentId);if(operations!==b)return;$('experimentCandidate').value=r.id;syncExperiment();$('experimentLibrary').scrollIntoView({behavior:'smooth'})});actions.append(review)}
    el.append(actions);
   }
