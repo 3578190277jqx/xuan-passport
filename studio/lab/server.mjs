@@ -44,7 +44,7 @@ export function createLabHandler({token,demoOnly=false,runtimeRoot=resolveRuntim
    }
    if(req.url.startsWith('/api/experiments/')){
     if(demoOnly)return send(403,{error:'Demo cannot access live experiments'});
-    const result=experimentRequest(experimentFile,dbfile,req.url.split('/').at(-1),body,projectRoot);
+    const result=experimentRequest(experimentFile,dbfile,req.url.split('/').at(-1),body,projectRoot,clock());
     return send(result.created===true?201:200,result);
    }
    if(req.url.startsWith('/api/workspace/')){
@@ -104,7 +104,7 @@ export function createLabHandler({token,demoOnly=false,runtimeRoot=resolveRuntim
    }
    if(body.mode==='demo')return send(200,demoReview());
    if(demoOnly||body.mode!=='live')return send(403,{error:'Live comparison not enabled'});
-   const report=reviewExperiment(dbfile,body.before,body.after,Number(body.days),'live');
+   const report=reviewExperiment(dbfile,body.before,body.after,Number(body.days),'live',clock());
    return report?send(200,report):send(404,{error:'No verified workbench data'});
   }catch(e){
    if(e instanceof WorkspaceError)return send(e.status,{error:e.message});

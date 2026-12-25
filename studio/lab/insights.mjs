@@ -23,30 +23,30 @@ export const publicationTime=v=>{
 // Upstream stores samples using toISOString().slice(0,16): minute precision UTC.
 const sampleTime=v=>typeof v==='string'?explicitTime(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)?v+':00Z':v):NaN;
 
-function observation(db,id,platform,days){
+function observation(db,id,platform,days,now){
  const t=db.prepare("SELECT published_at FROM tasks WHERE episode_id=? AND platform=? AND state='published'").get(id,platform),pub=publicationTime(t?.published_at);
- if(!Number.isFinite(pub))return null;
+ if(!Number.isFinite(pub)||pub>now)return null;
  const cutoff=pub+days*24*H,tolerance=(days===1?6:12)*H;
  const rows=db.prepare('SELECT ts,views,likes,comments,favorites,shares FROM samples WHERE episode_id=? AND platform=? ORDER BY ts DESC').all(id,platform);
- const nearest=rows.map(r=>({r,t:sampleTime(r.ts)})).filter(x=>Number.isFinite(x.t)&&x.t<=cutoff&&x.t>=cutoff-tolerance).sort((a,b)=>b.t-a.t)[0];
+ const nearest=rows.map(r=>({r,t:sampleTime(r.ts)})).filter(x=>Number.isFinite(x.t)&&x.t<=now&&x.t<=cutoff&&x.t>=cutoff-tolerance).sort((a,b)=>b.t-a.t)[0];
  if(!nearest)return null;
  const r=nearest.r,values=[r.views,r.likes,r.comments,r.favorites,r.shares];
  if(values.some(v=>!Number.isSafeInteger(v)||v<0)||r.views<100)return null;
  const interactions=r.likes+r.comments+r.favorites+r.shares;
  return {sampledAt:new Date(nearest.t).toISOString(),publishedAt:new Date(pub).toISOString(),ageHours:(nearest.t-pub)/H,views:r.views,interactions,rate:interactions/r.views*100};
 }
-export function reviewExperiment(file,beforeId,afterId,days,source){
- if(!file||!fs.existsSync(file)||!['demo','live'].includes(source)||![1,3,7].includes(days)||typeof beforeId!=='string'||typeof afterId!=='string'||beforeId===afterId||!beforeId||!afterId)return null;
+export function reviewExperiment(file,beforeId,afterId,days,source,now=Date.now()){
+ if(!file||!fs.existsSync(file)||!Number.isFinite(now)||!['demo','live'].includes(source)||![1,3,7].includes(days)||typeof beforeId!=='string'||typeof afterId!=='string'||beforeId===afterId||!beforeId||!afterId)return null;
  let db;
  try{
-  db=new DatabaseSync(file,{readOnly:true});db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000;');
-  return reviewDb(db,beforeId,afterId,days,source);
+  db=new DatabaseSync(file,{readOnly:true});db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000; BEGIN;');
+  return reviewDb(db,beforeId,afterId,days,source,source==='demo'?Infinity:now);
  }catch{return null;}finally{db?.close();}
 }
 
-function reviewDb(db,beforeId,afterId,days,source){
+function reviewDb(db,beforeId,afterId,days,source,now=Infinity){
   const platforms=PLATFORMS.map(platform=>{
-   const before=observation(db,beforeId,platform,days),after=observation(db,afterId,platform,days);
+   const before=observation(db,beforeId,platform,days,now),after=observation(db,afterId,platform,days,now);
    if(!before||!after||Math.abs(before.ageHours-after.ageHours)>3||Date.parse(after.publishedAt)<=Date.parse(before.publishedAt))return {platform,status:'insufficient',before,after,recommendation:'补采同一平台、相近发布时间的完整数据；缺失或样本不足不判输赢。'};
    const deltaRatePoints=Math.round((after.rate-before.rate)*100)/100;
    const deltaViews=after.views-before.views;
