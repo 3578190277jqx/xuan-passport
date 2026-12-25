@@ -110,17 +110,29 @@ async function sync(){
  }
  close();
 }
+// Alternative ports are intentionally an isolated, collection-disabled local
+// verification path. The normal device endpoint stays on 8787.
+export function monitorListenOptions(env=process.env){
+ const host=env.XUAN_WIDGET_HOST||'127.0.0.1',value=env.XUAN_WIDGET_PORT||'8787';
+ if(!/^(0|[1-9]\d{0,4})$/.test(value)||Number(value)>65535)throw new Error('Invalid monitor port');
+ const port=Number(value),collect=env.XUAN_SYNC==='1'||env.XUAN_BADGES==='1';
+ if(port!==8787&&(host!=='127.0.0.1'||collect))throw new Error('Alternative monitor ports require 127.0.0.1 and disabled collection');
+ return {host,port,collect};
+}
 if(process.argv.includes('--sync')){await sync();process.exit();}
 else if(process.argv.includes('--serve')){
- const host=process.env.XUAN_WIDGET_HOST||'127.0.0.1';
- http.createServer(handler).listen(8787,host,()=>console.log('Widget-only server ready',host,8787));
- // No collection until owner confirms login. Set XUAN_SYNC=1 after confirmation.
- if(process.env.XUAN_SYNC==='1'||process.env.XUAN_BADGES==='1'){
+ const {host,port,collect}=monitorListenOptions();
+ const server=http.createServer(handler);
+ server.listen(port,host,()=>{
+  console.log('Widget-only server ready',host,server.address().port);
+  // Start collection only after the normal endpoint has successfully bound.
+  if(collect){
   let running=false,nextFollowers=Math.max(Date.now(),(Date.parse(stats()?.now)||0)+6*3600e3);
   const tick=async()=>{if(running)return;running=true;try{
    const badge=await readDouyinBadge();messageBadges.set('douyin',badge);console.log('douyin message badge',badge===null?'unavailable':'available',new Date().toISOString());
    const xhsBadge=await readXhsBadge();messageBadges.set('xhs',xhsBadge);console.log('xhs message badge',xhsBadge===null?'unavailable':'available',new Date().toISOString());
    if(process.env.XUAN_SYNC==='1'&&Date.now()>=nextFollowers){nextFollowers=Date.now()+6*3600e3;try{await sync()}catch{console.log('sync unavailable')}}
   }finally{closeConnection();running=false}};void tick();setInterval(tick,10*60000);
- }
+  }
+ });
 }
