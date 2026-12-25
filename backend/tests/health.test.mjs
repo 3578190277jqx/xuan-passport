@@ -109,3 +109,27 @@ test('future badge cannot revive when wall clock catches up across health and me
   assert.equal(h.messages.douyin.state,'expired');assert.equal(h.messages.douyin.checkedAt,msg.checkedAt);
  }finally{t.mock.restoreAll();}
 });
+
+test('opt-in doctor checks both firmware contracts, redacts payloads and fails unavailable data',async()=>{
+ const doctor=(port,args=['--check-widget'])=>promisify(execFile)(process.execPath,[fileURLToPath(new URL('../doctor.mjs',import.meta.url)),...args],{env:{...process.env,XUAN_WIDGET_HOST:'127.0.0.1',XUAN_WIDGET_PORT:String(port)},timeout:10000});
+ db.exec('DELETE FROM followers');put.run(date(),'douyin',81234,null,null,'live',new Date().toISOString());put.run(date(),'xhs',94567,null,null,'live',new Date().toISOString());
+ db.exec('DELETE FROM account_videos');
+ db.prepare('INSERT INTO account_videos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)').run('douyin','synthetic','private-title-fixture','https://example.invalid/post',new Date(Date.now()-3600e3).toISOString(),null,4,0,null,0,'{}',new Date().toISOString());
+ const {stdout}=await doctor(srv.address().port);assert.match(stdout,/Widget contract legacy: pass/);assert.match(stdout,/Widget contract schema 2: pass/);
+ assert.ok(!stdout.includes('81234')&&!stdout.includes('94567')&&!stdout.includes('private-title-fixture')&&!stdout.includes(config.web.widgetToken));
+ db.exec('DELETE FROM account_videos');
+ db.exec("DELETE FROM followers WHERE platform='xhs'");
+ await assert.rejects(doctor(srv.address().port),e=>e.code===2&&e.stdout.includes('Widget: unavailable')&&e.stderr.includes('HTTP 503'));
+ const normal=await doctor(srv.address().port,[]);assert.match(normal.stdout,/Widget: unavailable/);assert.doesNotMatch(normal.stdout,/Widget contract/);
+});
+
+test('doctor rejects a previous monitor that advertises health ready but ignores schema 2',async()=>{
+ db.exec('DELETE FROM followers');put.run(date(),'douyin',1,null,null,'live',new Date().toISOString());put.run(date(),'xhs',2,null,null,'live',new Date().toISOString());
+ const legacy=await(await fetch(root+'/api/widget',{headers})).json(),health=await(await get()).json(),seen=[];
+ const old=http.createServer((req,res)=>{seen.push({url:req.url,schema:req.headers['x-widget-schema'],token:req.headers['x-widget-token']});res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/api/health'?health:legacy))});
+ await new Promise(r=>old.listen(0,'127.0.0.1',r));
+ try{
+  await assert.rejects(promisify(execFile)(process.execPath,[fileURLToPath(new URL('../doctor.mjs',import.meta.url)),'--check-widget'],{env:{...process.env,XUAN_WIDGET_HOST:'127.0.0.1',XUAN_WIDGET_PORT:String(old.address().port)},timeout:10000}),e=>e.code===2&&e.stdout.includes('Widget contract legacy: pass')&&e.stderr.includes('schema 2')&&!e.stderr.includes(config.web.widgetToken));
+  assert.deepEqual(seen.map(r=>[r.url,r.schema]),[['/api/health',undefined],['/api/widget',undefined],['/api/widget','2']]);assert.ok(seen.every(r=>r.token===config.web.widgetToken));
+ }finally{await new Promise(r=>old.close(r));}
+});
