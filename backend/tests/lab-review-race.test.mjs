@@ -18,7 +18,7 @@ function setup({deferOps=false}={}){
  const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id)};
  const ctx=vm.createContext({document:{getElementById:el,querySelector:s=>s.startsWith('meta')?{content:s.includes('demo')?'false':'synthetic'}:el('main'),createElement:()=>new Element(),body:new Element()},Blob,URL:{createObjectURL:b=>{const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:u=>blobs.delete(u)},setTimeout:fn=>fn(),register:el('register'),queueMicrotask,window:{confirm:()=>true},MutationObserver:class{observe(){}},Option:class{},fetch:async(route,init)=>{
   const body=JSON.parse(init.body);calls.push(route);
-  if((deferOps&&route==='/api/operations/board')||['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/workspace/metrics','/api/operations/export','/api/workspace/save','/api/workspace/load','/api/compare','/api/experiments/capture'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true,status=ok?200:500)=>resolve({ok,status,json:async()=>data})}));
+  if((deferOps&&route==='/api/operations/board')||['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/workspace/metrics','/api/operations/export','/api/workspace/save','/api/workspace/load','/api/compare','/api/experiments/capture','/api/assets/list','/api/assets/prepare'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true,status=ok?200:500)=>resolve({ok,status,json:async()=>data})}));
   const data=route==='/api/experiments/list'?{cards:[]}:route==='/api/workspace/list'?{projects:[]}:{source:'live',days:body.days,unavailableSources:[],summary:{},calendar:[],rows:[]};
   return {ok:true,json:async()=>data};
  }});
@@ -377,4 +377,18 @@ test('operations draft shortcut cannot race a save, and resumes after the librar
  await ready.fire('click');assert.equal(h.calls.filter(r=>r==='/api/workspace/load').length,count);
  request.resolve({error:'synthetic unavailable'},false,404);await loading;
  assert.equal(vm.runInContext('libraryBusy',h.ctx),false);assert.equal(vm.runInContext('loadedProject',h.ctx),'synthetic');
+});
+
+test('missing asset folder offers explicit preparation and ignores a late result for another project',async()=>{
+ const h=setup();h.el('id').value='new-work';await h.el('id').fire('input');
+ const scan=h.el('assetScan').fire('click');h.request('/api/assets/list').resolve({state:'missing_project',files:[],truncated:false});await scan;
+ assert.equal(h.calls.filter(x=>x==='/api/assets/prepare').length,0);
+ const flatten=e=>[e,...e.children.flatMap(flatten)],button=()=>flatten(h.el('assetResults')).find(e=>e.className==='asset-prepare');
+ const prepare=button();assert.ok(prepare);const making=prepare.fire('click'),req=h.request('/api/assets/prepare');assert.deepEqual(req.body,{id:'new-work',confirm:true});
+ await prepare.fire('click');assert.equal(h.calls.filter(x=>x==='/api/assets/prepare').length,1);
+ h.el('id').value='other-work';await h.el('id').fire('input');const notice=h.el('assetStatus').textContent;
+ req.resolve({id:'new-work',created:true,location:'projects/new-work'});await making;assert.equal(h.el('assetStatus').textContent,notice);assert.equal(h.el('assetResults').children.length,0);
+ const next=h.el('assetScan').fire('click');h.request('/api/assets/list').resolve({state:'missing_project',files:[],truncated:false});await next;
+ const prepareNext=button().fire('click');h.request('/api/assets/prepare').resolve({id:'other-work',created:true,location:'projects/other-work'});await prepareNext;
+ assert.ok(h.el('assetStatus').textContent.includes('projects/other-work'));assert.equal(h.el('assetResults').children.length,0);assert.equal(h.el('assetScan').disabled,false);
 });

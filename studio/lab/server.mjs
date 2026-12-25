@@ -7,7 +7,7 @@ import {normalizeBrief,templateDraft,generateDraft,validateDraft,reviewHash,expo
 import {demoReview,reviewExperiment} from './insights.mjs';
 import {registerPlan,distributionStatus} from './registration.mjs';
 import {workspaceRequest,WorkspaceError,assertActiveWorkspace,withActiveWorkspace} from './workspace.mjs';
-import {preflightMedia,catalogMedia} from './media.mjs';
+import {preflightMedia,catalogMedia,prepareAssetDirectory} from './media.mjs';
 import {operationsBoard,calendarExport} from './operations.mjs';
 import {readManualReceipts,saveManualReceipt,manualReceiptHistory,manualMetricsList,manualMetricsExport,saveManualMetrics,saveManualPublication,compareManualMetrics,manualComparisonExport} from './manual-receipts.mjs';
 import {experimentRequest,resolveExperiment,assertExperimentSelection} from './experiments.mjs';
@@ -31,13 +31,18 @@ export function createLabHandler({token,demoOnly=false,runtimeRoot=resolveRuntim
     if(req.url==='/')data=data.replace('__LAB_TOKEN__',token).replace('__DEMO_MODE__',String(demoOnly));
     res.writeHead(200,{'Content-Type':type});return res.end(data);
    }
-   if(req.method!=='POST'||!['/api/draft','/api/preview','/api/export','/api/register','/api/compare','/api/workspace/list','/api/workspace/load','/api/workspace/diff','/api/workspace/fork','/api/workspace/backup','/api/workspace/import-backup','/api/workspace/archive','/api/workspace/restore-archive','/api/workspace/save','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/receipt-history','/api/workspace/metrics','/api/workspace/metrics-list','/api/workspace/metrics-export','/api/workspace/manual-compare','/api/workspace/manual-compare-export','/api/workspace/publication-time','/api/experiments/list','/api/experiments/capture','/api/experiments/evaluate','/api/operations/board','/api/operations/export','/api/assets/list'].includes(req.url))return send(404,{error:'Not found'});
+   if(req.method!=='POST'||!['/api/draft','/api/preview','/api/export','/api/register','/api/compare','/api/workspace/list','/api/workspace/load','/api/workspace/diff','/api/workspace/fork','/api/workspace/backup','/api/workspace/import-backup','/api/workspace/archive','/api/workspace/restore-archive','/api/workspace/save','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/receipt-history','/api/workspace/metrics','/api/workspace/metrics-list','/api/workspace/metrics-export','/api/workspace/manual-compare','/api/workspace/manual-compare-export','/api/workspace/publication-time','/api/experiments/list','/api/experiments/capture','/api/experiments/evaluate','/api/operations/board','/api/operations/export','/api/assets/list','/api/assets/prepare'].includes(req.url))return send(404,{error:'Not found'});
    if(req.headers.origin!=='http://'+host||!eq(req.headers['x-lab-token'],token)||!(req.headers['content-type']||'').startsWith('application/json'))return send(403,{error:'Local session required'});
    let bytes=0,chunks=[];
    for await(const chunk of req){bytes+=chunk.length;if(bytes>131072){return send(413,{error:'Request too large'});}chunks.push(chunk);}
    const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
    if(req.url==='/api/operations/export')return send(200,calendarExport({projectRoot,dbfile,workspaceFile,experimentFile,receiptFile},body,clock(),demoOnly));
    if(req.url==='/api/operations/board')return send(200,operationsBoard({projectRoot,dbfile,workspaceFile,experimentFile,receiptFile},body,clock(),demoOnly));
+   if(req.url==='/api/assets/prepare'){
+    if(demoOnly)return send(403,{error:'Demo cannot prepare local assets'});
+    if(body?.confirm!==true)return send(400,{error:'Explicit directory preparation required'});
+    const result=prepareAssetDirectory(projectRoot,body.id);return send(result.created?201:200,result);
+   }
    if(req.url==='/api/assets/list'){
     if(demoOnly)return send(403,{error:'Demo cannot access local assets'});
     return send(200,catalogMedia(projectRoot,body.id));

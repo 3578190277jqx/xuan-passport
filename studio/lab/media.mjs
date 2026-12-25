@@ -126,3 +126,16 @@ export function catalogMedia(projectRoot,id){
  files.sort((a,b)=>a.name.localeCompare(b.name,'en'));
  return {state:'ready',files:files.slice(0,64),truncated:truncated||files.length>64};
 }
+
+// Explicit operator action, separate from read-only discovery. Only one empty
+// project directory may be created under an already initialized workspace.
+export function prepareAssetDirectory(projectRoot,id){
+ if(typeof id!=='string'||!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(id))throw new Error('Invalid project ID');
+ const root=fs.realpathSync(projectRoot);
+ if(!fs.lstatSync(projectRoot).isDirectory()||fs.lstatSync(projectRoot).isSymbolicLink())throw new Error('Initialize the local workspace first');
+ const dir=path.join(root,id);let created=false;
+ try{fs.mkdirSync(dir);created=true;}catch(e){if(e.code!=='EEXIST')throw e;}
+ const st=fs.lstatSync(dir);
+ if(!st.isDirectory()||st.isSymbolicLink()||fs.realpathSync(dir)!==dir)throw new Error('Project path is not a regular local directory');
+ return {id,created,location:'projects/'+id};
+}

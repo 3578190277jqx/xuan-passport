@@ -31,7 +31,7 @@ test('isolated release shows the same draft, review and registered plan across L
    const now=new Date().toISOString(),day=new Date(Date.now()+8*3600e3).toISOString().slice(0,10),put=followers.prepare('INSERT INTO followers VALUES (?,?,?,?,?,?,?)');
    put.run(day,'douyin',2,null,null,'synthetic',now);put.run(day,'xhs',3,null,null,'synthetic',now);
   }finally{followers.close();}
-  const project=path.join(cfg.rootPath,brief.id);fs.mkdirSync(project,{recursive:true});fs.writeFileSync(path.join(runtime,'config.json'),JSON.stringify(cfg));makeMedia(project,assets);
+  const project=path.join(cfg.rootPath,brief.id);fs.mkdirSync(cfg.rootPath,{recursive:true});fs.writeFileSync(path.join(runtime,'config.json'),JSON.stringify(cfg));
   lab=http.createServer(createLabHandler({token,runtimeRoot:runtime}));await new Promise(r=>lab.listen(0,'127.0.0.1',r));
   const url='http://127.0.0.1:'+lab.address().port;
   const call=async(route,body,code=200)=>{const res=await fetch(url+route,{method:'POST',headers:{Origin:url,'Content-Type':'application/json','x-lab-token':token},body:JSON.stringify(body)});assert.equal(res.status,code,route);return res.json();};
@@ -45,6 +45,7 @@ test('isolated release shows the same draft, review and registered plan across L
   const board=()=>call('/api/operations/board',{days:7});
   const compareOps=async()=>{const b=await board(),o=await get('/api/operations');for(const k of ['total','drafts','exported','attention','platformAttention','overdue','reviewDue'])assert.equal(o[k],b.summary[k],k);return b;};
   const empty=await compareOps();assert.equal(empty.summary.total,0);assert.equal((await get('/api/widget')).studio,null);
+  assert.equal(fs.existsSync(project),false);await call('/api/assets/prepare',{id:brief.id,confirm:true},201);makeMedia(project,assets);
   const d=await call('/api/draft',{brief,mode:'template'}),data={brief:d.brief,draft:d.draft,assets,choices};
   const saved=await call('/api/workspace/save',{...data,expectedRevision:0},201);assert.equal(saved.revision,1);assert.equal((await compareOps()).summary.drafts,1);
   const preview=await call('/api/preview',{...data,expectedRevision:1});assert.equal(preview.media.ok,true);

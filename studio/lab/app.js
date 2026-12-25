@@ -732,7 +732,26 @@ $('assetScan').addEventListener('click',async()=>{
  try{
   const result=await api('/api/assets/list',{id});if(seq!==assetSeq||$('id').value!==id)return;
   assetProject=id;
-  if(result.state!=='ready'){status('assetStatus',result.state==='missing_project'?'作品目录不存在或不可用。请先把素材放入该作品目录。':'无法读取目录。',true);return;}
+  if(result.state==='missing_project'){
+   status('assetStatus','\u5f53\u524d\u4f5c\u54c1\u76ee\u5f55\u5c1a\u672a\u51c6\u5907\u6216\u4e0d\u53ef\u7528\u3002',true);
+   if(!demo){
+    const button=node('button','\u51c6\u5907\u4f5c\u54c1\u7d20\u6750\u76ee\u5f55','asset-prepare');button.type='button';
+    button.addEventListener('click',async()=>{
+     if(button.disabled||seq!==assetSeq||assetProject!==id||$('id').value!==id)return;
+     if(!window.confirm('\u786e\u8ba4\u51c6\u5907\u672c\u5730\u76ee\u5f55 projects/'+id+'\uff1f\u4e0d\u4e0a\u4f20\u3001\u8986\u76d6\u6216\u642c\u79fb\u6587\u4ef6\u3002'))return;
+     button.disabled=true;$('assetScan').disabled=true;
+     try{
+      const prepared=await api('/api/assets/prepare',{id,confirm:true});
+      if(seq!==assetSeq||$('id').value!==id)return;
+      if(prepared.id!==id||prepared.location!=='projects/'+id)throw new Error('Unexpected directory response');
+      $('assetResults').replaceChildren();status('assetStatus',(prepared.created?'\u5df2\u521b\u5efa ':'\u76ee\u5f55\u5df2\u5b58\u5728 ')+prepared.location+'\uff0c\u8bf7\u5c06\u7d20\u6750\u653e\u5165\u540e\u91cd\u65b0\u67e5\u627e\u3002');
+     }catch(e){if(seq===assetSeq){status('assetStatus',e.message,true);button.disabled=false;}}
+     finally{if(seq===assetSeq)$('assetScan').disabled=demo;}
+    });$('assetResults').append(button);
+   }
+   return;
+  }
+  if(result.state!=='ready'){status('assetStatus','\u65e0\u6cd5\u8bfb\u53d6\u76ee\u5f55\u3002',true);return;}
   if(!result.files.length){status('assetStatus','尚无符合命名和大小要求的候选素材；没有上传任何文件。');return;}
   status('assetStatus',result.files.length+' 个素材候选'+(result.truncated?'（仅显示有限结果，可手动输入文件名）':'')+'，待正式预检。');
   for(const f of result.files){
