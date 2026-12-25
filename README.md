@@ -91,3 +91,31 @@ npm test
 ### Latest post data contract
 
 The updated firmware requests `x-widget-schema: 2` from GET /api/widget. The server returns numeric `widgetSchema: 2` only for that exact opt-in. A newest post with missing views or incomplete interaction counters is not replaced by an older post; its unknown metric is JSON null and is displayed as --. A post with stale (older than 36 hours) or inconsistent collection/publish time is unavailable. Without the exact schema header (legacy clients), only a complete latest object is returned; incomplete data yields latest:null, not synthetic zero values. The new firmware hides latest data from older backends that do not acknowledge schema 2, while other widget data remains available. It clears previous latest details when data is unavailable and invalidates pre-schema RTC snapshots on upgrade. Legacy firmware may still retain old pixels when receiving latest:null; upgrading the firmware is required to fix that pre-existing UI behavior.
+
+### CW2017 battery diagnostics (custom firmware)
+
+After the firmware containing this diagnostic has been installed and verified,
+use the existing USB console (set the correct CARD_PORT for your own device):
+
+    python tools/card.py cmd battery
+
+A successful example is `#BATTERY soc=55 mv=3750`; each unavailable value is
+reported as `unknown` independently. The battery bar is neutral gray until a
+valid SOC is available (including when a subsequent I2C read fails), red at
+0–15%, orange at 16–30%, and green above 30%.
+
+The command only reads the gauge: SOC registers 0x04–0x05 (integer high byte,
+0–100) and VCELL registers 0x02–0x03 (14-bit, 312.5 µV/count, rounded to mV
+within the specified 2.5–4.9 V measurement range). No profile or configuration
+registers are changed. SOC is an estimate dependent on the cell/profile; neither
+SOC nor cell voltage proves that the USB charger is supplying current. This
+command does not exist in the original factory firmware.
+
+References:
+- [FoloToy AI Passport hardware development guide, CW2017 section](https://github.com/FoloToy/ai-passport/blob/main/docs/hardware-design/AI_HARDWARE_DEVELOPMENT_GUIDE.zh_CN.md)
+- [Cellwise CW2017 datasheet](https://www.cellwise-semi.com/Public/assests/menu/20260416/69e07c54c971c.pdf)
+
+Host-only test (no USB connection, flashing, or battery-register writes):
+
+    cc -std=c11 -Wall -Wextra -Werror tests/test_battery.c -o test_battery
+    ./test_battery

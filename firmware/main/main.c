@@ -8,6 +8,7 @@
 #include "ops_policy.h"
 #include "message_policy.h"
 #include "latest_policy.h"
+#include "battery_policy.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -481,7 +482,7 @@ static void build_ui(void)
     lv_obj_t *bt = box(s, 192, 13, 30, 16, C_BG, 5);
     lv_obj_set_style_border_width(bt, 2, 0);
     lv_obj_set_style_border_color(bt, lv_color_hex(0xb4b4bb), 0);
-    batt_fill = box(bt, 2, 2, 22, 8, C_GOOD, 2);
+    batt_fill = box(bt, 2, 2, 22, 8, C_LINE, 2);
     box(s, 223, 18, 3, 6, 0xb4b4bb, 1);
     lbl_batt = NULL;
     // 内容区
@@ -749,11 +750,10 @@ static void battery_init(void)
     i2c_device_config_t dv = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = 0x63, .scl_speed_hz = 100000};
     i2c_master_bus_add_device(bus, &dv, &cw);
 }
-static int battery_soc(void)
+static bool battery_read_register(void *ctx, uint8_t reg, uint8_t *out, size_t len)
 {
-    uint8_t reg = 0x04, v = 0;
-    if (!cw || i2c_master_transmit_receive(cw, &reg, 1, &v, 1, 100) != ESP_OK) return -1;
-    return v > 100 ? 100 : v;
+    (void)ctx;
+    return cw && i2c_master_transmit_receive(cw, &reg, 1, out, len, 100) == ESP_OK;
 }
 
 // ---------- Wi-Fi 与取数 ----------
@@ -1098,13 +1098,12 @@ static void net_task(void *arg)
         }
         if(badge_expired)render_messages(messages_connected);
         lvgl_port_unlock();
-        int soc = battery_soc();
-        if (soc >= 0) {
-            lvgl_port_lock(0);
-            lv_obj_set_width(batt_fill, 2 + 20 * soc / 100);
-            lv_obj_set_style_bg_color(batt_fill, lv_color_hex(soc <= 15 ? C_CRIT : soc <= 30 ? 0xff9f0a : C_GOOD), 0);
-            lvgl_port_unlock();
-        }
+        int soc = xuan_battery_read_soc(battery_read_register, NULL);
+        lvgl_port_lock(0);
+        // Gray bar (including startup) means gauge unavailable, not a full battery.
+        lv_obj_set_width(batt_fill, soc < 0 ? 22 : 2 + 20 * soc / 100);
+        lv_obj_set_style_bg_color(batt_fill, lv_color_hex(soc < 0 ? C_LINE : soc <= 15 ? C_CRIT : soc <= 30 ? 0xff9f0a : C_GOOD), 0);
+        lvgl_port_unlock();
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
@@ -1261,6 +1260,10 @@ static void handle_line(char *s)
     } else if (!strcmp(s, "refresh")) {
         want_refresh = true;
         printf("#OK refresh\n");
+    } else if (!strcmp(s, "battery")) {
+        char report[64];
+        xuan_battery_report(xuan_battery_read(battery_read_register, NULL), report, sizeof report);
+        puts(report);
     } else if (!strcmp(s, "info")) {
         printf("#INFO wifi0=%s host=%s token=%s pinlen=%d sleep=%d heap=%u min=%u up=%d\n", cfg_ssid[0], cfg_host, cfg_token[0] ? "set" : "unset", (int)strlen(cfg_pin), cfg_sleep,
                (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size(), wifi_up);
