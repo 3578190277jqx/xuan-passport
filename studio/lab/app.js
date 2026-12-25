@@ -778,7 +778,7 @@ function drawManualComparison(r){const out=$('manualComparison');
    const o=side.observation;
    out.append(node('p',side.id+' · '+(o?'实际 '+o.ageHours.toFixed(1)+' 小时 · 播放 '+o.metrics.views+' · 互动率 '+(o.interactionRate===null?'未知':o.interactionRate+'%'):({missing_link:'未记录链接',uninitialized:'未录入发布时间',waiting:'等待窗口',open:'窗口开放，未记录',missed:'已错过窗口'}[side.state]||'暂无数据'))));
   }
-  out.append(node('p',r.comparable?'播放差值 '+r.delta.views+' · 互动率差值 '+(r.delta.interactionRatePoints===null?'未知':r.delta.interactionRatePoints+' pp')+'。仅描述差异，不代表因果。':r.reason==='same_post'?'两个作品指向同一帖子，不比较。':'缺少同龄记录，不计算差值。'));
+  out.append(node('p',r.comparable?'播放差值 '+r.delta.views+' · 互动率差值 '+(r.delta.interactionRatePoints===null?'未知':r.delta.interactionRatePoints+' pp')+'。仅描述差异，不代表因果。':r.reason==='age_mismatch'?'两条观察记录距发布的时长相差超过 3 小时，暂不计算差值。':r.reason==='same_post'?'两个作品指向同一帖子，不比较。':'缺少同龄记录，不计算差值。'));
 }
 
 $('manualCompareExport').addEventListener('click',async()=>{

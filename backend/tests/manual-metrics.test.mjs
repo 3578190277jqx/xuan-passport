@@ -10,7 +10,7 @@ import {makeConfig} from '../../studio/policy.mjs';
 import {templateDraft} from '../../studio/lab/content.mjs';
 import {makeMedia} from './media-fixture.mjs';
 
-test('manual observations are immutable, receipt-version scoped and never change platform data',async()=>{
+test('manual observations are immutable, receipt-version scoped and never change platform data',async t=>{
  const runtime=fs.mkdtempSync(path.join(tmpdir(),'xuan-metrics-')),cfg=makeConfig(runtime,'a'.repeat(48)),id='metric-test',dir=path.join(cfg.rootPath,id);
  fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(runtime,'config.json'),JSON.stringify(cfg));
  const assets={video:'video.mp4',covers:{'3x4':'three.png','4x3':'four.png','16x9':'wide.jpg'}};
@@ -147,6 +147,19 @@ test('manual observations are immutable, receipt-version scoped and never change
   assert.equal(absent.comparable,false);assert.ok(absent.csv.includes('missing_window'));assert.deepEqual(csvRows(absent.csv).at(-1).slice(19,21),['unknown','unknown']);
 
   assert.equal((await call('/api/workspace/manual-compare',{...compare,days:3})).comparable,false);
+  await t.test('same milestone with actual observation ages more than 3 hours apart has no reportable difference',async()=>{
+   const d3={...compare,days:3};
+   await call('/api/workspace/metrics',{...v2,sampledAt:'2026-12-03T22:00:00Z'},201);
+   await call('/api/workspace/metrics',{...base,...ref2,sampledAt:'2026-12-04T10:00:00Z',metrics:{...base.metrics,views:1900}},201);
+   const mismatched=await call('/api/workspace/manual-compare',d3);
+   assert.equal(mismatched.before.observation.ageHours,66);assert.equal(mismatched.after.observation.ageHours,78);
+   assert.equal(mismatched.comparable,false);assert.equal(mismatched.reason,'age_mismatch');assert.equal(mismatched.delta,null);
+   const rejected=await call('/api/workspace/manual-compare-export',d3);
+   assert.equal(rejected.comparable,false);assert.ok(rejected.csv.includes('age_mismatch'));assert.deepEqual(csvRows(rejected.csv).at(-1).slice(19,21),['unknown','unknown']);
+   await call('/api/workspace/metrics',{...base,...ref2,sampledAt:'2026-12-04T01:00:00Z',metrics:{...base.metrics,views:1600}},201);
+   const matched=await call('/api/workspace/manual-compare',d3);
+   assert.equal(matched.after.observation.ageHours,69);assert.equal(matched.comparable,true);assert.equal(matched.delta.views,400);
+  });
   await call('/api/workspace/manual-compare',{...compare,after:id},400);
   await call('/api/workspace/manual-compare',{...compare,platform:'invalid'},400);
   await call('/api/workspace/manual-compare',{...compare,after:'not-registered'},409);

@@ -345,3 +345,13 @@ test('a late failed refresh cannot clear a newer complete snapshot and partial s
  const click=h.el('opsDownload').fire('click');await new Promise(setImmediate);
  assert.equal(h.calls.filter(r=>r==='/api/operations/export').length,count);await click;
 });
+
+
+test('manual comparison explains mismatched observation age instead of displaying a difference',()=>{
+ const h=setup(),row=(id,ageHours,views)=>({id,state:'recorded',observation:{ageHours,metrics:{views},interactionRate:null}});
+ const report={platform:'douyin',days:3,before:row('a',66,1200),after:row('b',78,1900),comparable:false,reason:'age_mismatch',delta:null};
+ vm.runInContext('drawManualComparison('+JSON.stringify(report)+')',h.ctx);
+ const texts=descendants(h.el('manualComparison')).map(e=>e.textContent);
+ assert.ok(texts.some(v=>v.includes('3 '+String.fromCodePoint(0x5c0f,0x65f6))));
+ assert.ok(!texts.some(v=>v.includes(String.fromCodePoint(0x64ad,0x653e,0x5dee,0x503c))));
+});
