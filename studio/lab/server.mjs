@@ -13,7 +13,7 @@ import {readManualReceipts,saveManualReceipt,manualReceiptHistory,manualMetricsL
 import {experimentRequest,resolveExperiment,assertExperimentSelection} from './experiments.mjs';
 import {resolveRuntime} from '../policy.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url));
-const files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
+const files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/icon.svg':['icon.svg','image/svg+xml']};
 const eq=(a,b)=>typeof a==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 export function createLabHandler({token,demoOnly=false,runtimeRoot=resolveRuntime(path.join(dir,'..','runtime')),projectRoot=path.join(runtimeRoot,'projects'),dbfile=path.join(runtimeRoot,'hub.db'),workspaceFile=path.join(path.dirname(projectRoot),'lab-drafts.db'),experimentFile=path.join(path.dirname(projectRoot),'lab-experiments.db'),receiptFile=path.join(path.dirname(projectRoot),'lab-manual-receipts.db'),clock=Date.now}){
  if(!token)throw new Error('Token required');

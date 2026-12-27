@@ -1,7 +1,17 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="lab-token" content="__LAB_TOKEN__"><meta name="lab-demo" content="__DEMO_MODE__"><title>XUAN / 内容实验室</title><link rel="stylesheet" href="/style.css"></head>
-<body><header><div class="brand"><span class="mark" aria-hidden="true"></span><strong>XUAN / STUDIO</strong><span class="sub">内容实验室</span></div><div class="scope"><i></i><span id="scope">本机工作区</span><a href="http://127.0.0.1:8790/" target="_blank" rel="noopener noreferrer">麦田分发工作台 ↗</a></div></header>
+<meta name="lab-token" content="__LAB_TOKEN__"><meta name="lab-demo" content="__DEMO_MODE__"><title>XUAN / 内容实验室</title><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css"></head>
+<body><header><div class="brand"><span class="mark" aria-hidden="true"></span><strong>XUAN / STUDIO</strong><span class="sub">内容实验室</span></div><div class="scope"><i></i><span id="scope">本机工作区</span><button id="workbenchHelp" aria-haspopup="dialog" hidden>麦田分发工作台</button></div></header>
+<dialog id="workbenchGuide" aria-labelledby="workbenchTitle">
+ <div class="row"><h2 id="workbenchTitle">从登记到发布</h2><form method="dialog"><button autofocus>关闭</button></form></div>
+ <p>登记只写入本机日历。你可以在“分发任务”查看各平台状态，也可以下载已审核的文案。</p>
+ <h3>需要麦田辅助填表时</h3>
+ <p>在项目根目录另开终端，沿用实验室的 <code>XUAN_STUDIO_RUNTIME</code> 工作区设置，启动本机工作台。</p>
+ <pre>node studio/cli.mjs web</pre>
+ <p>工作台使用本机 8790 端口。首次访问所需口令在工作区 <code>config.json</code> 的 <code>web.key</code> 中，请勿分享。</p>
+ <p class="note">在工作台选择平台并开始填表后，素材可能上传到该平台。请本人核对内容并确认发布。</p>
+ <a href="http://127.0.0.1:8790/" target="_blank" rel="noopener noreferrer">打开已启动的麦田工作台 ↗</a>
+</dialog>
 <main><div class="title"><div><h1>从素材到分发计划</h1><p>一个真实素材库 · 三个平台 · 两种开头 · 人工确认后进入麦田</p></div><span class="chip" id="stage">01 / 素材准备</span></div>
 <div class="steps"><span class="active">01 素材</span><span>02 平台文案</span><span>03 审核与导出</span><span>04 同龄复盘</span></div>
 <section class="panel ops-board" aria-labelledby="ops-title">
@@ -78,7 +88,7 @@
 </section>
 <section class="panel output"><div class="row"><div><h2>02 / 平台与开头实验</h2><p class="muted" id="provider">等待生成草案</p></div><span class="chip">人工审核</span></div>
 <div id="variants" class="empty">先生成草案。每个平台有两种开头、文案和可核实的素材引用。</div>
-<div class="divider"></div><h2>03 / 审核版本并导出</h2><p class="muted">将真实素材放进 studio/runtime/projects/&lt;作品编号&gt;，填写相对文件名；导出只创建 publish.json，不发布。</p>
+<div class="divider"></div><h2>03 / 审核版本并导出</h2><p class="muted">将素材放进工作区的 projects/&lt;作品编号&gt; 文件夹，填写相对文件名。导出会在本机保存发布计划和审核凭证，登记后可查看各平台任务。</p>
 <div class="asset-picker">
  <div class="row"><div><strong>本地素材库 / ASSETS</strong><p class="note">按当前作品编号查找本地 MP4、PNG、JPG 素材，不读取其他作品，不上传文件。</p></div><button id="assetScan" type="button">查找素材</button></div>
  <label class="inputlabel">子目录（可选，相对于当前作品）<input id="assetFolder" type="text" maxlength="256" placeholder="media/covers" autocomplete="off"></label>

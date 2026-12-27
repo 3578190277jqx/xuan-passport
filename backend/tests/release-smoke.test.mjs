@@ -12,10 +12,11 @@ import {DatabaseSync} from 'node:sqlite';
 import {createLabHandler} from '../../studio/lab/server.mjs';
 import {makeConfig} from '../../studio/policy.mjs';
 import {makeMedia} from './media-fixture.mjs';
+import {checkMaitianOverview} from './maitian-overview-fixture.mjs';
 
 // Cross-process release acceptance: actual monitor CLI + Lab HTTP handler share
 // only a temporary synthetic workspace, with no browser or collection enabled.
-test('isolated release shows the same draft, review and registered plan across Lab and both widget schemas', {timeout:20000},async()=>{
+test('isolated release agrees across Lab, Maitian web and both widget schemas after duplicate registration', {timeout:30000},async()=>{
  const dir=fs.mkdtempSync(path.join(tmpdir(),'xuan-release-smoke-')),runtime=path.join(dir,'studio'),monitorDir=path.join(dir,'monitor');
  const env={...process.env,MAITIAN_CONFIG:path.join(monitorDir,'config.json'),MAITIAN_DB:path.join(monitorDir,'hub.db'),XUAN_WIDGET_PORT:'0',XUAN_WIDGET_HOST:'127.0.0.1',XUAN_STUDIO_DB:path.join(runtime,'hub.db'),XUAN_STUDIO_MODE:'live',XUAN_OPS_RUNTIME:runtime,XUAN_OPS_MODE:'live'};
  delete env.XUAN_SYNC;delete env.XUAN_BADGES;
@@ -60,6 +61,7 @@ test('isolated release shows the same draft, review and registered plan across L
   assert.equal((await call('/api/register',{id:brief.id,hash:preview.hash,confirm:true})).duplicate,true);
   const b=await compareOps();assert.equal(b.summary.registered,1);assert.equal(b.rows[0].tasks.length,3);assert.ok(b.rows[0].tasks.every(t=>t.state==='planned'));
   assert.deepEqual(b.rows[0].tasks.map(t=>t.platform).sort(),['bilibili','douyin','xhs']);
+  await checkMaitianOverview(runtime,brief.id,env);
   await call('/api/workspace/receipt',{id:brief.id,hash:preview.hash,platform:'bilibili',url:'https://www.bilibili.com/video/BV1xx411c7mD',confirm:true},201);
   const afterReceipt=await compareOps();assert.deepEqual(afterReceipt.rows[0].manualReceiptProgress,{recorded:['bilibili'],missing:['douyin','xhs']});assert.ok(afterReceipt.rows[0].tasks.every(t=>t.state==='planned'));
   for(const modern of [false,true]){const w=await get('/api/widget',modern);assert.equal(w.fans.total,5);assert.equal(w.studio.source,'live');assert.equal(w.studio.total,3);assert.equal(w.studio.planned,3);assert.equal(w.studio.published,0);assert.equal(w.widgetSchema,modern?2:undefined);}

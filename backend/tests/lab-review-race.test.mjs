@@ -37,6 +37,107 @@ function setup({deferOps=false}={}){
  async function edit(value){el('video').value=value;await el('video').fire('input')}
  return {el,approve,edit,request,downloads,ctx,calls};
 }
+async function reopenSyntheticDraft(h,state){
+ const content={title:'demo',body:'body',hooks:['A','B'],tags:['test'],factRefs:[1]};
+ const done=vm.runInContext("loadRevision('synthetic')",h.ctx);
+ h.request('/api/workspace/load').resolve({
+  revision:1,latestRevision:1,hash:'stored',history:[{revision:1,updatedAt:'2026-10-10T01:00:00Z'}],
+  brief:{id:'synthetic',topic:'demo',audience:'test',goal:'test',facts:['fact'],schedule:'2027-01-01T10:00:00Z'},
+  draft:{provider:'template',platforms:{douyin:content,xhs:content,bilibili:content}},choices:{douyin:0,xhs:1,bilibili:0},
+  assets:{video:'video.mp4',covers:{'3x4':'a.png','4x3':'b.png','16x9':'c.jpg'}}
+ });
+ await new Promise(setImmediate);
+ h.request('/api/workspace/distribution').resolve(state);
+ assert.equal(await done,true);
+}
+test('reloading a reviewed draft offers only the current distribution step, including after registration elsewhere',async()=>{
+ const h=setup();
+ await reopenSyntheticDraft(h,{status:'exported',mediaVerified:true,tasks:[]});
+ assert.doesNotMatch(h.el('libraryStatus').textContent,/需要重新审核/);
+ assert.match(h.el('exportstatus').textContent,/可继续登记/);
+ assert.equal(h.el('register').disabled,false);
+ const boardReads=()=>h.calls.filter(route=>route==='/api/operations/board').length;
+ const before=boardReads();
+ const done=h.el('refreshDistribution').fire('click');
+ assert.equal(h.el('register').disabled,true);
+ h.request('/api/workspace/distribution').resolve({status:'registered',mediaVerified:true,tasks:[{platform:'douyin',state:'planned'}]});
+ await done;
+ assert.match(h.el('exportstatus').textContent,/已登记/);
+ assert.doesNotMatch(h.el('exportstatus').textContent,/可继续登记/);
+ assert.equal(h.el('register').disabled,true);
+ assert.equal(boardReads(),before+1);
+ await h.el('opsRefresh').fire('click');
+ h.request('/api/workspace/distribution').resolve({status:'registered',mediaVerified:true,tasks:[{platform:'douyin',state:'planned',updatedAt:'2026-12-27T17:15:13.000Z'}]});
+ await new Promise(setImmediate);
+ assert.ok(h.el('distributionTasks').children.some(e=>/北京时间.*2026.12.28.*01:15:13/.test(e.textContent)));
+});
+test('changed media, a different reviewed version or failed checks cannot leave an active registration prompt',async()=>{
+ const h=setup();
+ await reopenSyntheticDraft(h,{status:'exported',mediaVerified:true,tasks:[]});
+ for(const [result,notice] of [
+  [{status:'exported',mediaVerified:false,tasks:[]},/素材/],
+  [{status:'different_version'},/其他版本/],
+  [{status:'not_exported'},/尚未导出/],
+  [{error:'temporarily offline'},/核对失败/]
+ ]){
+  const done=h.el('refreshDistribution').fire('click');
+  h.request('/api/workspace/distribution').resolve(result,!result.error);
+  await done;
+  assert.equal(h.el('register').disabled,true);
+  assert.match(h.el('exportstatus').textContent,notice);
+  assert.doesNotMatch(h.el('exportstatus').textContent,/可继续登记/);
+ }
+ assert.equal(h.el('refreshDistribution').disabled,false);
+});
+test('overlapping reads cannot replace registered state with an older pending plan',async()=>{
+ const h=setup();
+ await reopenSyntheticDraft(h,{status:'exported',mediaVerified:true,tasks:[]});
+ const earlier=vm.runInContext('refreshDistribution()',h.ctx),old=h.request('/api/workspace/distribution');
+ const latest=vm.runInContext('refreshDistribution()',h.ctx);
+ h.request('/api/workspace/distribution').resolve({status:'registered',mediaVerified:true,tasks:[{platform:'xhs',state:'planned'}]});
+ await latest;
+ old.resolve({status:'exported',mediaVerified:true,tasks:[]});await earlier;
+ assert.equal(h.el('register').disabled,true);
+ assert.match(h.el('exportstatus').textContent,/已登记/);
+});
+test('registration stays disabled until refreshed after an ambiguous response; a changed edit discards the result',async()=>{
+ const h=setup();
+ await reopenSyntheticDraft(h,{status:'exported',mediaVerified:true,tasks:[]});
+ const registration=h.el('register').fire('click');
+ const req=h.request('/api/register');
+ assert.equal(h.el('refreshDistribution').disabled,true);
+ req.resolve({error:'timeout'},false);await registration;
+ assert.equal(h.el('register').disabled,true);
+ assert.equal(h.el('refreshDistribution').disabled,false);
+ const pending=h.el('refreshDistribution').fire('click');
+ const state=h.request('/api/workspace/distribution');
+ await h.edit('new.mp4');
+ state.resolve({status:'exported',mediaVerified:true,tasks:[]});await pending;
+ assert.equal(h.el('register').disabled,true);
+ assert.equal(h.el('exportstatus').textContent,'');
+});
+
+test('a second tab registering the same plan keeps the confirmed status and editing clears it',async()=>{
+ const h=setup();
+ await reopenSyntheticDraft(h,{status:'exported',mediaVerified:true,tasks:[]});
+ assert.match(h.el('stage').textContent,/待登记/);
+ const registration=h.el('register').fire('click');
+ const request=h.request('/api/register');
+ assert.equal(request.body.hash,'stored');assert.equal(request.body.confirm,true);
+ await h.el('register').fire('click');
+ assert.equal(h.calls.filter(route=>route==='/api/register').length,1);
+ request.resolve({duplicate:true});
+ await new Promise(setImmediate);
+ h.request('/api/workspace/distribution').resolve({status:'registered',mediaVerified:true,tasks:[{platform:'xhs',state:'planned'}]});
+ await registration;
+ assert.match(h.el('exportstatus').textContent,/没有重复登记/);
+ assert.match(h.el('stage').textContent,/已登记/);
+ assert.equal(h.el('register').disabled,true);
+ await h.edit('other.mp4');
+ assert.doesNotMatch(h.el('stage').textContent,/已登记/);
+ assert.equal(h.el('exportstatus').textContent,'');
+});
+
 test('a delayed export success cannot clear a newer completed review',async()=>{
  const h=setup();await h.approve('old-review');
  const old=h.el('export').fire('click');const response=h.request('/api/export');

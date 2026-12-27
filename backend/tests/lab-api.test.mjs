@@ -9,6 +9,12 @@ const root='http://127.0.0.1:'+server.address().port;
 test.after(()=>new Promise(r=>server.close(r)));
 const brief={id:'sample-content',topic:'测试主题',audience:'初学者',goal:'分享经验',facts:['仅模拟素材'],schedule:'2027-01-01T18:00:00+08:00'};
 const post=(route,body,headers={})=>fetch(root+route,{method:'POST',headers:{'Content-Type':'application/json','Origin':root,'x-lab-token':token,...headers},body:JSON.stringify(body)});
+test('Lab icon is served locally with the same no-store policy as the UI',async()=>{
+ const r=await fetch(root+'/icon.svg');
+ assert.equal(r.status,200);assert.equal(r.headers.get('content-type'),'image/svg+xml');
+ assert.equal(r.headers.get('cache-control'),'no-store');
+ assert.match(await r.text(),/^<svg /);
+});
 test('loopback workspace serves UI and no-store; cross-origin and no-token requests rejected',async()=>{
  const r=await fetch(root);assert.equal(r.status,200);assert.match(await r.text(),/XUAN/);assert.equal(r.headers.get('cache-control'),'no-store');
  assert.equal((await post('/api/draft',{brief,mode:'template'},{Origin:'http://evil.example'})).status,403);
