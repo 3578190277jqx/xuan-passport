@@ -2,6 +2,7 @@
 import { evaluate, withTab, sleep } from './readonly-driver.mjs';
 import {db} from './db.mjs';
 db.exec("CREATE TABLE IF NOT EXISTS followers (day TEXT, platform TEXT, total INTEGER, gain INTEGER, loss INTEGER, source TEXT, collected_at TEXT, PRIMARY KEY (day, platform));");
+db.exec('CREATE INDEX IF NOT EXISTS followers_by_platform_day ON followers(platform, day DESC) WHERE total IS NOT NULL');
 const dayOf=d=>new Date(+new Date(d)+8*3600e3).toISOString().slice(0,10);
 export const today=()=>dayOf(Date.now());
 const get=u=>`fetch(${JSON.stringify(u)},{credentials:'include'}).then(r=>r.json())`;

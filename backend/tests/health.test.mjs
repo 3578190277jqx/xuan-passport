@@ -78,6 +78,10 @@ test('badge-only mode reports separate collection and can serve badges even with
   messageBadges.set('douyin','0',Date.now()-29*60000);
   let aged=await(await fetch(root+'/api/messages',{headers})).json();
   assert.equal(aged.douyin.badge,'0');assert.ok(aged.douyin.validForSeconds>=58&&aged.douyin.validForSeconds<=60);
+  messageBadges.set('douyin','7',Date.now()-30*60000+500);
+  aged=await(await fetch(root+'/api/messages',{headers})).json();
+  assert.equal(aged.douyin.validForSeconds,0);
+  assert.equal(aged.douyin.badge,null);
   messageBadges.set('douyin','99+',Date.now()-31*60000);
   aged=await(await fetch(root+'/api/messages',{headers})).json();
   assert.equal(aged.douyin.badge,null);assert.equal(aged.douyin.validForSeconds,0);

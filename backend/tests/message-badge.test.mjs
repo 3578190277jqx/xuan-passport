@@ -15,6 +15,8 @@ test('fresh, missing and expired are distinguished',()=>{
  s.set('douyin','99+',now);
  assert.deepEqual(s.read('douyin',now+1),{badge:'99+',checkedAt:new Date(now).toISOString()});
  assert.equal(s.read('douyin',now+31*60000).badge,null);
+ assert.equal(s.read('douyin',now+30*60000-1).badge,'99+');
+ assert.equal(s.read('douyin',now+30*60000).badge,null);
  assert.equal(s.read('douyin',now-1).badge,null);
  s.set('douyin',null,now+2);
  assert.equal(s.read('douyin',now+2).badge,null);

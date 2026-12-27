@@ -1,6 +1,7 @@
 // Read-only top navigation badge. Do not click, query private APIs, read inbox contents or infer zero.
 import {chrome,launchChrome} from './chrome-shim.mjs';
 const valid=v=>typeof v==='string'&&/^(?:0|[1-9][0-9]{0,2}|99\+)$/.test(v);
+export const badgeLifetimeMs=30*60000;
 export function parseBadge(labels){
  const values=new Set(labels.map(s=>typeof s==='string'?s.trim().match(/^消息\s+(\d{1,3}|99\+)$/)?.[1]:null).filter(valid));
  return values.size===1?[...values][0]:null;
@@ -9,7 +10,7 @@ export function createBadgeStore(){
  const map=new Map();
  return {
   set(id,badge,now=Date.now()){if(['douyin','xhs'].includes(id))map.set(id,{badge:valid(badge)?badge:null,at:now});},
-  read(id,now=Date.now()){const item=map.get(id);if(!item)return {badge:null,checkedAt:null};return {badge:now>=item.at&&now-item.at<=30*60000?item.badge:null,checkedAt:new Date(item.at).toISOString()};}
+  read(id,now=Date.now()){const item=map.get(id);if(!item)return {badge:null,checkedAt:null};return {badge:now>=item.at&&now-item.at<badgeLifetimeMs?item.badge:null,checkedAt:new Date(item.at).toISOString()};}
  };
 }
 const pause=ms=>new Promise(r=>setTimeout(r,ms));

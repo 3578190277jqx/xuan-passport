@@ -1,8 +1,14 @@
 // 麦田手持卡：通过 Wi-Fi 读麦田的只读小组件接口，分屏显示自媒体数据
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <limits.h>
+#include <stdatomic.h>
+#include "battery_policy.h"
+#include "key_policy.h"
+#include "desk_clock.h"
+#include "display_policy.h"
 #include "retry_policy.h"
 #include "studio_policy.h"
 #include "ops_policy.h"
@@ -30,11 +36,14 @@
 #include "esp_crt_bundle.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
+#include "esp_app_desc.h"
+#include "esp_system.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "cJSON.h"
 #include "board.h"
+#include "capture_policy.h"
 
 static const char *TAG = "maitian";
 
@@ -87,6 +96,7 @@ typedef struct {
     int nplat;
     bool has_latest;
     char title[120];
+    bool latest_untitled; // Fits the previous alignment padding before views.
     int views, inter, hours;
     bool has_site;
     char site_name[28];
@@ -120,7 +130,10 @@ static int plat_meta(const char *id)
 #define MAX_WIFI 3
 static char cfg_ssid[MAX_WIFI][33], cfg_pass[MAX_WIFI][65];
 static char cfg_host[64] = "", cfg_token[96], cfg_pin[10] = "UUDDO"; // host 和 token 用串口写入；pin 是收入页的按键密码，建议改掉
-static int cfg_sleep = 1;
+static xuan_display_t display_settings = XUAN_DISPLAY_DEFAULT;
+static xuan_display_t saved_display = XUAN_DISPLAY_DEFAULT;
+static int64_t preview_until_us;
+static xuan_clock_t desk_clock;
 static bool demo_mode; // only selected when a real source is not configured
 static bool has_live_config(void)
 {
@@ -165,8 +178,17 @@ static void cfg_load(void)
     nvs_get_str(h, "token", cfg_token, &n);
     n = sizeof cfg_pin;
     nvs_get_str(h, "pin", cfg_pin, &n);
-    int32_t v;
-    if (nvs_get_i32(h, "sleep", &v) == ESP_OK) cfg_sleep = v;
+    xuan_display_t stored;
+    n = sizeof stored;
+    if (nvs_get_blob(h, "display1", &stored, &n) == ESP_OK &&
+        n == sizeof stored && xuan_display_valid(stored)) {
+        display_settings = stored;
+    } else {
+        int32_t legacy;
+        if (nvs_get_i32(h, "sleep", &legacy) == ESP_OK && legacy == 0)
+            display_settings.mode = DISPLAY_DESK;
+    }
+    saved_display = display_settings;
     nvs_close(h);
 }
 static void cfg_set(const char *k, const char *v)
@@ -177,20 +199,23 @@ static void cfg_set(const char *k, const char *v)
     nvs_commit(h);
     nvs_close(h);
 }
-static void cfg_set_i(const char *k, int v)
+static bool save_display(xuan_display_t next)
 {
+    if (!xuan_display_valid(next)) return false;
+    if (!memcmp(&next, &saved_display, sizeof next)) return true;
     nvs_handle_t h;
-    if (nvs_open("mt", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_i32(h, k, v);
-    nvs_commit(h);
+    if (nvs_open("mt", NVS_READWRITE, &h) != ESP_OK) return false;
+    esp_err_t err = nvs_set_blob(h, "display1", &next, sizeof next);
+    if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
+    return err == ESP_OK;
 }
 
 // ---------- 小工具 ----------
 static const char *commas(int v, char *buf)
 {
     char t[16];
-    int n = snprintf(t, sizeof t, "%d", v < 0 ? -v : v), o = 0;
+    int n = snprintf(t, sizeof t, "%u", v < 0 ? 0u - (unsigned)v : (unsigned)v), o = 0;
     if (v < 0) buf[o++] = '-';
     for (int i = 0; i < n; i++) {
         buf[o++] = t[i];
@@ -206,10 +231,42 @@ static const char *signedc(int v, char *buf)
     return buf;
 }
 
+// Used only when the exact values would clip on the 220 px card.
+static const char *compact_count(int value, bool sign, char buf[24])
+{
+    uint64_t n = value < 0 ? 0u - (unsigned)value : (unsigned)value;
+    if (n < 10000) return sign ? signedc(value, buf) : commas(value, buf);
+    unsigned scale = n >= 999500000 ? 1000000000 : n >= 999500 ? 1000000 : 1000;
+    char unit = scale == 1000000000 ? 'B' : scale == 1000000 ? 'M' : 'K';
+    const char *prefix = value < 0 ? "-" : sign ? "+" : "";
+    unsigned tenths = (unsigned)((n * 10 + scale / 2) / scale);
+    if (tenths >= 1000 || !(tenths % 10))
+        snprintf(buf, 24, "%s%u%c", prefix, (unsigned)((n + scale / 2) / scale), unit);
+    else
+        snprintf(buf, 24, "%s%u.%u%c", prefix, tenths / 10, tenths % 10, unit);
+    return buf;
+}
+
 // ---------- 界面 ----------
 enum { PG_OVERVIEW, PG_PLATS, PG_LATEST, PG_MESSAGES, PG_STUDIO, PG_OPS, PG_SITE, PG_REVENUE, PG_COUNT };
-static lv_obj_t *pages[PG_COUNT], *dots[PG_COUNT], *lbl_status, *lbl_batt, *batt_fill, *wifi_dot, *splash, *splash_msg;
-static int cur_page;
+_Static_assert(PG_OVERVIEW == 0 && PG_PLATS == 1 && PG_LATEST == 2, "Check public rotation order");
+static atomic_bool screen_on = true;
+static uint32_t last_input_ms, last_page_ms;
+static bool manual_page, shot_on;
+static int64_t shot_deadline;
+static int backlight_level = -1;
+static void backlight(int pct);
+static lv_obj_t *display_menu, *menu_row[4], *menu_value[4], *menu_hint;
+static xuan_display_t draft;
+static int selected;
+static lv_obj_t *clock_time, *clock_date, *clock_day;
+static lv_obj_t *page, *dots[PG_COUNT], *lbl_status, *lbl_batt, *batt_fill, *wifi_dot, *splash, *splash_msg;
+static lv_obj_t *battery_panel, *battery_percent, *battery_meter, *battery_voltage, *battery_uptime;
+static lv_timer_t *battery_timeout;
+static xuan_battery_sample_t battery_sample = {-1, -1}; // Protected by the LVGL lock.
+static bool battery_pending;
+static int cur_page = -1;
+static bool studio_connected;
 static int visible_pages = 6; // site/revenue only when an actual site is configured
 // 各页控件
 static lv_obj_t *ov_total, *ov_today, *ov_week, *ov_bar, *ov_legend[4];
@@ -234,7 +291,7 @@ static lv_obj_t *box(lv_obj_t *p, int x, int y, int w, int h, uint32_t bg, int r
     lv_obj_set_style_bg_color(o, lv_color_hex(bg), 0);
     lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(o, radius, 0);
-    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(o, false);
     return o;
 }
 static lv_obj_t *card(lv_obj_t *p, int y, int h)
@@ -266,13 +323,48 @@ static lv_obj_t *pill(lv_obj_t *p, int x, int y, uint32_t bg, uint32_t fg, const
     return l;
 }
 
+static void update_clock(void)
+{
+    static const char *days[] = {"周日","周一","周二","周三","周四","周五","周六"};
+    xuan_clock_t now;
+    char timebuf[16] = "--:--", datebuf[16] = "--/--";
+    bool synced = xuan_clock_now(desk_clock, esp_timer_get_time(), &now);
+    if (synced) {
+        snprintf(timebuf, sizeof timebuf, "%02u:%02u", (unsigned)now.second / 3600,
+                 (unsigned)now.second / 60 % 60);
+        snprintf(datebuf, sizeof datebuf, "%02u/%02u", (unsigned)now.month % 100, (unsigned)now.day % 100);
+    }
+    if (strcmp(lv_label_get_text(clock_time), timebuf)) lv_label_set_text(clock_time, timebuf);
+    if (strcmp(lv_label_get_text(clock_date), datebuf)) lv_label_set_text(clock_date, datebuf);
+    const char *day = synced ? days[now.weekday] : "未同步";
+    if (strcmp(lv_label_get_text(clock_day), day)) lv_label_set_text(clock_day, day);
+}
+
+static void build_clock(lv_obj_t *pg)
+{
+    lv_obj_t *c = card(pg, 0, 98);
+    text(c, &f_cn16, C_T2, 15, 10, "北京时间");
+    lv_obj_t *mode = text(c, &f_cn16, C_ACCENT, 0, 0,
+                          display_settings.mode == DISPLAY_ROTATE ? "轮播" : "常亮");
+    lv_obj_align(mode, LV_ALIGN_TOP_RIGHT, -16, 10);
+    clock_time = text(c, &f_num40, C_ACCENT, 14, 34, "--:--");
+    clock_date = text(c, &lv_font_montserrat_14, C_T1, 0, 0, "--/--");
+    lv_obj_align(clock_date, LV_ALIGN_TOP_RIGHT, -16, 41);
+    clock_day = text(c, &f_cn16, C_T2, 0, 0, "未同步");
+    lv_obj_align(clock_day, LV_ALIGN_TOP_RIGHT, -16, 62);
+    update_clock();
+}
+
 static void build_overview(lv_obj_t *pg)
 {
-    lv_obj_t *c = card(pg, 0, 140);
+    bool desk = display_settings.mode != DISPLAY_PORTABLE;
+    if (desk) build_clock(pg);
+    lv_obj_t *c = card(pg, desk ? 108 : 0, 140);
     text(c, &f_cn13, C_T2, 16, 14, "全网粉丝");
     ov_total = text(c, &f_num40, C_T1, 15, 36, "--");
     ov_today = pill(c, 16, 98, C_GOOD_BG, C_GOOD, "今日 --");
     ov_week = pill(c, 110, 98, C_INFO_BG, C_ACCENT, "7 天 --");
+    if (desk) return;
     c = card(pg, 150, 98);
     text(c, &f_cn13, C_T2, 16, 14, "平台分布");
     ov_bar = box(c, 16, 38, 188, 10, C_LINE, 5);
@@ -317,6 +409,8 @@ static void build_messages(lv_obj_t *pg)
 }
 static void render_messages(bool connected)
 {
+    if (cur_page != PG_MESSAGES) return;
+    shot_on = false;
     for(int i=0;i<2;i++){
         bool known=xuan_message_known(&message_cache[i],esp_timer_get_time());
         lv_label_set_text(msg_value[i],known?message_cache[i].badge:"--");
@@ -343,6 +437,9 @@ static void build_studio(lv_obj_t *pg)
 }
 static void render_studio(bool connected)
 {
+    studio_connected = connected;
+    if (cur_page != PG_STUDIO) return;
+    shot_on = false;
     bool known=D.studio_source!=0;
     const char *status=!known?"NOT CONNECTED":D.studio_source==1?(connected||D.demo?"DEMO / TASKS":"DEMO / CACHED"):(connected?"LIVE / TASKS":"LIVE / CACHED");
     lv_label_set_text(studio_status,status);
@@ -369,6 +466,8 @@ static void build_ops(lv_obj_t *pg)
 }
 static void render_ops(void)
 {
+    if (cur_page != PG_OPS) return;
+    shot_on = false;
     const char *label=!ops_source?"NOT CONNECTED":ops_source==1?(ops_fresh?"DEMO / WORKS":"DEMO / CACHED"):(ops_fresh?"LIVE / WORKS":"LIVE / CACHED");
     lv_label_set_text(ops_status,label);
     lv_obj_set_style_text_color(ops_status,lv_color_hex(ops_source&&ops_fresh?C_ACCENT:C_T3),0);
@@ -405,7 +504,7 @@ static void build_revenue(lv_obj_t *pg)
     lv_qrcode_set_dark_color(qr, lv_color_hex(0x000000));
     lv_qrcode_set_light_color(qr, lv_color_hex(0xffffff));
     char url[96];
-    snprintf(url, sizeof url, "https://%s", cfg_host);
+    snprintf(url, sizeof url, "%s%s", strstr(cfg_host, "://") ? "" : "https://", cfg_host);
     lv_qrcode_update(qr, url, strlen(url));
     lv_obj_align(qr, LV_ALIGN_TOP_MID, 0, 4);
     lv_obj_t *l = text(rv_lock, &f_cn13, C_T2, 0, 0, "扫码在手机上看");
@@ -423,23 +522,19 @@ static void build_revenue(lv_obj_t *pg)
     rv_amount = text(rv_open, &f_num40, C_T1, 15, 54, "--");
     pill(rv_open, 16, 124, C_GOOD_BG, C_GOOD, "已解锁");
     text(rv_open, &f_cn13, C_T3, 16, 176, "离开本页自动上锁");
-    lv_obj_add_flag(rv_open, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(rv_open, true);
 }
 
 static void rv_refresh(void)
 {
     int n = strlen(cfg_pin), k = strlen(rv_buf);
     for (int i = 0; i < n; i++) lv_obj_set_style_bg_color(rv_dots[i], lv_color_hex(rv_input && i < k ? C_ACCENT : C_LINE), 0);
-    if (rv_unlocked) {
-        lv_obj_add_flag(rv_lock, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(rv_open, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_remove_flag(rv_lock, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(rv_open, LV_OBJ_FLAG_HIDDEN);
-    }
+    lv_obj_set_hidden(rv_lock, rv_unlocked);
+    lv_obj_set_hidden(rv_open, !rv_unlocked);
 }
 static void rv_relock(void)
 {
+    shot_on = false;
     rv_unlocked = rv_input = false;
     rv_buf[0] = 0;
     lv_label_set_text(rv_hint, "按确认键输入密码");
@@ -447,23 +542,251 @@ static void rv_relock(void)
     rv_refresh();
 }
 
+static void render_current_page(void);
 static void show_page(int p)
 {
+    shot_on = false;
+    static void (*const build[PG_COUNT])(lv_obj_t *) = {
+        build_overview, build_plats, build_latest, build_messages,
+        build_studio, build_ops, build_site, build_revenue
+    };
     if (p < 0 || p >= visible_pages) p = 0;
     if (cur_page == PG_REVENUE && p != PG_REVENUE) rv_relock();
-    cur_page = p;
     // Allow offline navigation without falsely rendering zero social values.
-    if(splash&&p!=PG_OVERVIEW){lv_obj_delete(splash);splash=NULL;}
+    if (splash && (p != PG_OVERVIEW || display_settings.mode != DISPLAY_PORTABLE)) {
+        lv_obj_delete(splash);
+        splash = NULL;
+    }
+    // Only the selected page owns widgets. Data and connection state outlive them.
+    bool first = cur_page < 0;
+    if (cur_page != p) {
+        last_page_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        lv_obj_clean(page);
+        cur_page = p;
+        build[p](page);
+        lv_obj_fade_in(page, 140, 0);
+    }
+    if (!first) render_current_page();
     for (int i = 0; i < PG_COUNT; i++) {
-        if (i == p) {
-            lv_obj_remove_flag(pages[i], LV_OBJ_FLAG_HIDDEN);
-            lv_obj_fade_in(pages[i], 140, 0);
-        } else
-            lv_obj_add_flag(pages[i], LV_OBJ_FLAG_HIDDEN);
-        if (i < visible_pages) lv_obj_remove_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(dots[i], i >= visible_pages);
         lv_obj_set_width(dots[i], i == p ? 16 : 6);
         lv_obj_set_style_bg_color(dots[i], lv_color_hex(i == p ? C_ACCENT : C_LINE), 0);
+    }
+}
+
+static uint32_t battery_color(int soc)
+{
+    return soc < 0 || soc > 100 ? C_T3 : soc <= 15 ? C_CRIT : soc <= 30 ? C_WARM : C_GOOD;
+}
+
+// Called with the LVGL lock held. An unavailable gauge must not look like 0% or 100%.
+static void render_battery(int soc)
+{
+    bool known = soc >= 0 && soc <= 100;
+    uint32_t color = battery_color(soc);
+    if (known) lv_label_set_text_fmt(lbl_batt, "%d%%", soc);
+    else lv_label_set_text(lbl_batt, "--%");
+    lv_obj_set_style_text_color(lbl_batt, lv_color_hex(!known ? C_T3 : soc <= 30 ? color : C_T1), 0);
+    lv_obj_set_hidden(batt_fill, !known || soc == 0);
+    if (known && soc > 0) {
+        lv_obj_set_width(batt_fill, (22 * soc + 99) / 100);
+        lv_obj_set_style_bg_color(batt_fill, lv_color_hex(color), 0);
+    }
+}
+
+static void close_battery_panel(lv_timer_t *timer)
+{
+    shot_on = false;
+    lv_obj_set_hidden(battery_panel, true);
+    lv_timer_pause(timer);
+}
+
+static void build_battery_panel(void)
+{
+    // A temporary layer leaves the current page and its scroll/lock state intact.
+    battery_panel = box(lv_layer_top(), 0, 40, LCD_HRES, LCD_VRES - 40, C_BG, 0);
+    lv_obj_set_hidden(battery_panel, true);
+    lv_obj_t *c = card(battery_panel, 4, 248);
+    lv_obj_set_x(c, 10);
+    text(c, &f_cn16, C_T1, 16, 14, "电池状态");
+    lv_obj_t *gauge = text(c, &lv_font_montserrat_14, C_T3, 0, 0, "CW2017");
+    lv_obj_align(gauge, LV_ALIGN_TOP_RIGHT, -16, 18);
+    battery_percent = text(c, &f_num40, C_T1, 15, 40, "--%");
+    lv_obj_t *track = box(c, 16, 108, 188, 10, C_LINE, 5);
+    battery_meter = box(track, 0, 0, 1, 10, C_GOOD, 5);
+    text(c, &f_cn16, C_T2, 16, 146, "电池电压");
+    battery_voltage = text(c, &lv_font_montserrat_20, C_T1, 0, 0, "--");
+    box(c, 16, 186, 188, 1, C_LINE, 0);
+    text(c, &f_cn16, C_T2, 16, 201, "开机时长");
+    battery_uptime = text(c, &lv_font_montserrat_14, C_T1, 0, 0, "--");
+    lv_obj_t *hint = text(battery_panel, &f_cn13, C_T2, 0, 0, "按键返回");
+    lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 258);
+    battery_timeout = lv_timer_create(close_battery_panel, 12000, NULL);
+    lv_timer_pause(battery_timeout);
+}
+
+static void update_battery_panel(void)
+{
+    int soc = battery_sample.soc;
+    lv_color_t color = lv_color_hex(battery_color(soc));
+    lv_label_set_text(battery_percent, lv_label_get_text(lbl_batt));
+    lv_obj_set_style_text_color(battery_percent, color, 0);
+    lv_obj_set_hidden(battery_meter, soc <= 0);
+    if (soc > 0) {
+        lv_obj_set_width(battery_meter, (188 * soc + 99) / 100);
+        lv_obj_set_style_bg_color(battery_meter, color, 0);
+    }
+    if (battery_sample.mv >= 0) lv_label_set_text_fmt(battery_voltage, "%d mV", battery_sample.mv);
+    else lv_label_set_text(battery_voltage, "--");
+    lv_obj_align(battery_voltage, LV_ALIGN_TOP_RIGHT, -16, 145);
+    unsigned minutes = (unsigned)(esp_timer_get_time() / 60000000LL);
+    if (!minutes) lv_label_set_text(battery_uptime, "< 1 min");
+    else lv_label_set_text_fmt(battery_uptime, "%u h %02u min", minutes / 60, minutes % 60);
+    lv_obj_align(battery_uptime, LV_ALIGN_TOP_RIGHT, -16, 205);
+}
+
+static void open_battery_panel(void)
+{
+    update_battery_panel();
+    lv_obj_set_hidden(battery_panel, false);
+    lv_timer_reset(battery_timeout);
+    lv_timer_resume(battery_timeout);
+}
+
+static void render_display_menu(void)
+{
+    static const char *modes[] = {"随身", "常亮", "轮播"};
+    lv_label_set_text(menu_value[0], modes[draft.mode]);
+    lv_label_set_text_fmt(menu_value[1], "%u%%", (unsigned)draft.brightness);
+    lv_label_set_text_fmt(menu_value[2], "%u 秒", (unsigned)draft.off_seconds);
+    lv_label_set_text_fmt(menu_value[3], "%u 秒", (unsigned)draft.dwell_seconds);
+    for (int i = 0; i < 4; ++i) {
+        lv_obj_set_style_bg_color(menu_row[i], lv_color_hex(i == selected ? C_GOOD_BG : C_CARD), 0);
+        lv_obj_set_style_text_color(menu_value[i], lv_color_hex(i == selected ? C_ACCENT : C_T2), 0);
+    }
+    backlight(draft.brightness);
+}
+
+static void open_display_menu(void)
+{
+    static const char *labels[] = {"显示模式","屏幕亮度","随身熄屏","轮播间隔"};
+    selected = 0;
+    draft = display_settings;
+    display_menu = box(lv_layer_top(), 0, 40, LCD_HRES, LCD_VRES - 40, C_BG, 0);
+    lv_obj_t *c = card(display_menu, 4, 216);
+    lv_obj_set_x(c, 10);
+    text(c, &f_cn16, C_T1, 16, 12, "显示设置");
+    lv_obj_t *tag = text(c, &lv_font_montserrat_14, C_T3, 0, 0, "DISPLAY");
+    lv_obj_align(tag, LV_ALIGN_TOP_RIGHT, -16, 15);
+    for (int i = 0; i < 4; ++i) {
+        menu_row[i] = box(c, 7, 44 + i * 41, 204, 38, C_CARD, 6);
+        lv_obj_t *label = text(menu_row[i], &f_cn16, C_T1, 0, 0, labels[i]);
+        lv_obj_align(label, LV_ALIGN_LEFT_MID, 10, 0);
+        menu_value[i] = text(menu_row[i], &f_cn16, C_T2, 0, 0, "");
+        lv_obj_align(menu_value[i], LV_ALIGN_RIGHT_MID, -10, 0);
+    }
+    menu_hint = text(display_menu, &f_cn16, C_T2, 0, 0, "上下选择  确认切换");
+    lv_obj_align(menu_hint, LV_ALIGN_TOP_MID, 0, 228);
+    lv_obj_t *hint = text(display_menu, &f_cn16, C_T2, 0, 0, "长按确认保存  长按下取消");
+    lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 252);
+    render_display_menu();
+}
+
+static void cancel_display_menu(void)
+{
+    if (!display_menu) return;
+    shot_on = false;
+    lv_obj_delete(display_menu);
+    display_menu = NULL;
+    backlight(display_settings.brightness);
+}
+
+// Updates the screen only. Temporary previews never write the NVS partition.
+static void use_display(xuan_display_t next)
+{
+    display_settings = next;
+    cancel_display_menu();
+    close_battery_panel(battery_timeout);
+    bool rebuilding = cur_page == PG_OVERVIEW;
+    if (rebuilding) cur_page = -1; // The two layouts own different widgets.
+    show_page(PG_OVERVIEW);
+    if (rebuilding) render_current_page();
+    manual_page = false;
+    last_input_ms = last_page_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    screen_on = true;
+    backlight(display_settings.brightness);
+}
+
+// Called only by the key or console task with the LVGL lock held.
+static bool apply_display(xuan_display_t next)
+{
+    if (!save_display(next)) return false;
+    saved_display = next;
+    preview_until_us = 0;
+    use_display(next);
+    return true;
+}
+
+static bool preview_display(const char *mode)
+{
+    if (!mode || display_menu) return false;
+    xuan_display_t next = saved_display;
+    if (!strcmp(mode, "desk")) next.mode = DISPLAY_DESK;
+    else if (!strcmp(mode, "rotate")) next.mode = DISPLAY_ROTATE;
+    else if (strcmp(mode, "off")) return false;
+    preview_until_us = !strcmp(mode, "off") ? 0 : esp_timer_get_time() + 90000000LL;
+    use_display(next);
+    return true;
+}
+
+static void menu_key(int k)
+{
+    if (k == K_DOWN_LONG) { cancel_display_menu(); return; }
+    if (k == K_OK_LONG) {
+        if (!apply_display(draft)) {
+            lv_label_set_text(menu_hint, "保存失败，请重试");
+            lv_obj_set_style_text_color(menu_hint, lv_color_hex(C_CRIT), 0);
+        }
+        return;
+    }
+    if (k == K_UP) selected = (selected + 3) % 4;
+    if (k == K_DOWN) selected = (selected + 1) % 4;
+    if (k == K_OK) xuan_cycle_setting(&draft, selected);
+    render_display_menu();
+}
+
+static void display_tick(lv_timer_t *timer)
+{
+    (void)timer;
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    uint32_t idle = now - last_input_ms;
+    if (shot_on && esp_timer_get_time() >= shot_deadline) shot_on = false;
+    if (!shot_on && battery_pending) {
+        battery_pending = false;
+        render_battery(battery_sample.soc);
+        if (!lv_obj_is_hidden(battery_panel)) update_battery_panel();
+    }
+    if (display_menu && idle >= 20000) cancel_display_menu();
+    if (display_menu) return;
+    if (preview_until_us && esp_timer_get_time() >= preview_until_us) {
+        preview_until_us = 0;
+        use_display(saved_display);
+        return;
+    }
+
+    unsigned level = xuan_backlight(display_settings, idle);
+    if (cur_page == PG_REVENUE && (rv_unlocked || rv_input) && (!level || idle >= 60000))
+        rv_relock();
+    screen_on = level != 0;
+    backlight(level);
+    if (!level || shot_on || !lv_obj_is_hidden(battery_panel)) return;
+    if (cur_page == PG_OVERVIEW && display_settings.mode != DISPLAY_PORTABLE) update_clock();
+    if (xuan_rotation_due(display_settings, now - last_page_ms, idle, manual_page,
+                          D.magic != DATA_MAGIC || splash != NULL)) {
+        uint32_t anchor = xuan_rotation_anchor(display_settings, last_page_ms, now, manual_page);
+        manual_page = false;
+        show_page(xuan_next_public_page(cur_page, D.has_latest && !D.latest_untitled));
+        last_page_ms = anchor;
     }
 }
 
@@ -471,25 +794,25 @@ static void build_ui(void)
 {
     lv_obj_t *s = lv_screen_active();
     lv_obj_set_style_bg_color(s, lv_color_hex(C_BG), 0);
-    lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(s, false);
     // 顶栏
     box(s, 12, 11, 5, 15, C_ACCENT, 2);
-    text(s, &lv_font_montserrat_20, C_T1, 24, 8, "XUAN / OS");
-    if (demo_mode) text(s, &lv_font_montserrat_14, C_ACCENT, 135, 12, "DEMO");
-    wifi_dot = box(s, 176, 17, 8, 8, C_LINE, 4);
+    text(s, &lv_font_montserrat_20, C_T1, 24, 8, demo_mode ? "XUAN" : "XUAN / OS");
+    if (demo_mode) text(s, &lv_font_montserrat_14, C_ACCENT, 92, 12, "DEMO");
+    wifi_dot = box(s, 134, 17, 8, 8, C_LINE, 4);
+    lv_obj_set_hidden(wifi_dot, demo_mode);
+    lbl_batt = text(s, &lv_font_montserrat_14, C_T3, 146, 12, "--%");
+    lv_obj_set_width(lbl_batt, 40);
+    lv_obj_set_style_text_align(lbl_batt, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_t *bt = box(s, 192, 13, 30, 16, C_BG, 5);
     lv_obj_set_style_border_width(bt, 2, 0);
     lv_obj_set_style_border_color(bt, lv_color_hex(0xb4b4bb), 0);
-    batt_fill = box(bt, 2, 2, 22, 8, C_GOOD, 2);
+    batt_fill = box(bt, 2, 2, 22, 8, C_LINE, 2);
     box(s, 223, 18, 3, 6, 0xb4b4bb, 1);
-    lbl_batt = NULL;
+    lv_obj_set_hidden(batt_fill, true);
     // 内容区
-    void (*build[PG_COUNT])(lv_obj_t *) = {build_overview, build_plats, build_latest, build_messages, build_studio, build_ops, build_site, build_revenue};
-    for (int i = 0; i < PG_COUNT; i++) {
-        pages[i] = box(s, 10, 44, 220, 250, C_BG, 0);
-        lv_obj_set_style_bg_opa(pages[i], LV_OPA_TRANSP, 0);
-        build[i](pages[i]);
-    }
+    page = box(s, 10, 44, 220, 250, C_BG, 0);
+    lv_obj_set_style_bg_opa(page, LV_OPA_TRANSP, 0);
     // 底栏：页码点 + 状态
     lv_obj_t *dotrow = lv_obj_create(s);
     lv_obj_remove_style_all(dotrow);
@@ -509,11 +832,14 @@ static void build_ui(void)
     lv_obj_set_style_text_align(lbl_status, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_pos(lbl_status, 98, 299);
     show_page(0);
+    build_battery_panel();
+    lv_timer_create(display_tick, 500, NULL);
 }
 
 static void build_splash(const char *msg)
 {
-    splash = box(lv_screen_active(), 0, 0, LCD_HRES, LCD_VRES, C_BG, 0);
+    // Keep the battery and network indicators visible while waiting for the first snapshot.
+    splash = box(lv_screen_active(), 0, 40, LCD_HRES, LCD_VRES - 40, C_BG, 0);
     lv_obj_t *mark = box(splash, 0, 0, 44, 44, C_ACCENT, 8);
     lv_obj_align(mark, LV_ALIGN_CENTER, 0, -39);
     lv_obj_t *l = text(splash, &lv_font_montserrat_28, C_T1, 0, 0, "XUAN OS");
@@ -527,6 +853,7 @@ static void build_splash(const char *msg)
 static void set_status(const char *s)
 {
     lvgl_port_lock(0);
+    shot_on = false;
     lv_label_set_text(lbl_status, s);
     if (splash) lv_label_set_text(splash_msg, s);
     lvgl_port_unlock();
@@ -535,9 +862,14 @@ static void set_status(const char *s)
 static void set_big(lv_obj_t *l, const char *s)
 {
     lv_point_t sz;
-    lv_text_get_size(&sz, s, &f_num40, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    lv_obj_set_style_text_font(l, sz.x > 190 ? &f_num30 : &f_num40, 0);
-    lv_obj_set_style_translate_y(l, sz.x > 190 ? 6 : 0, 0);
+    const lv_font_t *fonts[] = {&f_num40, &f_num30, &f_num22};
+    int i = 0;
+    for (; i < 2; ++i) {
+        lv_text_get_size(&sz, s, fonts[i], 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (sz.x <= 188) break;
+    }
+    lv_obj_set_style_text_font(l, fonts[i], 0);
+    lv_obj_set_style_translate_y(l, i * 6, 0);
     lv_label_set_text(l, s);
 }
 // 把数据刷到界面（调用方持有 LVGL 锁）
@@ -566,40 +898,57 @@ static void draw_fan_trend(lv_obj_t *parent, int y, int days)
         box(parent, px, y + 30 + py, 4, 4, days == 7 ? C_ACCENT : C_WARM, 2);
     }
 }
-static void render(void)
+static void fit_deltas(void)
 {
-    char a[24], b[24];
-    if (D.magic != DATA_MAGIC) return;
-    int count = (!D.demo && D.has_site) ? PG_COUNT : 6;
-    if (count != visible_pages) {
-        visible_pages = count;
-        show_page(cur_page < visible_pages ? cur_page : 0);
+    lv_obj_t *today = lv_obj_get_parent(ov_today), *week = lv_obj_get_parent(ov_week);
+    lv_obj_set_style_pad_hor(today, 10, 0);
+    lv_obj_set_style_pad_hor(week, 10, 0);
+    lv_obj_update_layout(today);
+    if (lv_obj_get_width(today) + lv_obj_get_width(week) + 8 > 188) {
+        char a[24];
+        lv_label_set_text_fmt(ov_today, "今日 %s", D.today_known ? compact_count(D.today, true, a) : "--");
+        lv_label_set_text_fmt(ov_week, "7 天 %s", D.week_known ? compact_count(D.week, true, a) : "--");
+        lv_obj_set_style_pad_hor(today, 6, 0);
+        lv_obj_set_style_pad_hor(week, 6, 0);
+        lv_obj_update_layout(today);
     }
+    lv_obj_set_x(week, 16 + lv_obj_get_width(today) + 8);
+}
+
+static void render_overview(const int *idx, int n)
+{
+    char a[24];
     set_big(ov_total, commas(D.total, a));
     lv_label_set_text_fmt(ov_today, "今日 %s", D.today_known ? signedc(D.today, a) : "--");
     lv_label_set_text_fmt(ov_week, "7 天 %s", D.week_known ? signedc(D.week, a) : "--");
-    lv_obj_update_layout(lv_obj_get_parent(ov_today));
-    lv_obj_set_x(lv_obj_get_parent(ov_week), 16 + lv_obj_get_width(lv_obj_get_parent(ov_today)) + 8);
+    lv_obj_set_style_text_color(ov_today, lv_color_hex(!D.today_known ? C_T2 : D.today < 0 ? C_CRIT : C_GOOD), 0);
+    lv_obj_set_style_bg_color(lv_obj_get_parent(ov_today),
+                               lv_color_hex(!D.today_known ? C_INFO_BG : D.today < 0 ? C_CRIT_BG : C_GOOD_BG), 0);
+    lv_obj_set_style_text_color(ov_week, lv_color_hex(!D.week_known ? C_T2 : D.week < 0 ? C_CRIT : C_GOOD), 0);
+    lv_obj_set_style_bg_color(lv_obj_get_parent(ov_week),
+                               lv_color_hex(D.week_known && D.week < 0 ? C_CRIT_BG : C_INFO_BG), 0);
+    fit_deltas();
+    if (display_settings.mode != DISPLAY_PORTABLE) {
+        update_clock();
+        return;
+    }
 
-    // 按粉丝数排序
-    int idx[MAX_PLAT], n = 0;
-    for (int i = 0; i < D.nplat; i++)
-        if (D.plat[i].total >= 0) idx[n++] = i;
-    for (int i = 0; i < n; i++)
-        for (int j = i + 1; j < n; j++)
-            if (D.plat[idx[j]].total > D.plat[idx[i]].total) {
-                int t = idx[i];
-                idx[i] = idx[j];
-                idx[j] = t;
-            }
-    // 分布条
+    // Round cumulative positions so complete breakdowns sum to 100%. Leave
+    // unreported totals uncoloured instead of assigning them to the last row.
     lv_obj_clean(ov_bar);
-    int x = 0;
-    for (int i = 0; i < n && D.total > 0; i++) {
+    int64_t total = 0, prefix = 0;
+    for (int i = 0; i < n; ++i) total += D.plat[idx[i]].total;
+    if (D.total > total) total = D.total;
+    int shares[MAX_PLAT] = {0};
+    int x = 0, percent = 0;
+    for (int i = 0; i < n && total > 0; i++) {
         plat_t *p = &D.plat[idx[i]];
-        int m = plat_meta(p->id), w = (int)((int64_t)188 * p->total / D.total);
-        if (p->total == 0) continue;
-        if (i == n - 1 || D.plat[idx[i + 1]].total == 0) w = 188 - x;
+        prefix += p->total;
+        int right = (int)((188 * prefix + total / 2) / total);
+        int next = (int)((100 * prefix + total / 2) / total);
+        shares[i] = next - percent;
+        percent = next;
+        int m = plat_meta(p->id), w = right - x;
         if (w < 1) continue;
         box(ov_bar, x, 0, w > 1 ? w - 1 : w, 10, m >= 0 ? PLATS[m].color : C_T3, 0);
         x += w;
@@ -611,9 +960,13 @@ static void render(void)
         int m = plat_meta(p->id);
         box(ov_legend[i], 0, 4, 8, 8, m >= 0 ? PLATS[m].color : C_T3, 4);
         lv_obj_t *l = text(ov_legend[i], &f_cn13, C_T2, 12, 0, "");
-        lv_label_set_text_fmt(l, "%s %d%%", p->name, D.total > 0 ? (int)((int64_t)100 * p->total / D.total) : 0);
+        lv_label_set_text_fmt(l, "%s %d%%", p->name, shares[i]);
     }
-    // 平台列表
+}
+
+static void render_platforms(const int *idx, int n)
+{
+    char a[24], b[24];
     lv_obj_clean(pl_card);
     for (int i = 0; i < n && i < 6; i++) {
         plat_t *p = &D.plat[idx[i]];
@@ -629,10 +982,14 @@ static void render(void)
             lv_label_set_text(l, (unsigned char)p->name[0] < 128 ? ini : "");
             lv_obj_center(l);
         }
-        text(pl_card, &f_cn16, C_T1, 50, y + 3, p->name);
+        lv_obj_t *name = text(pl_card, &f_cn16, C_T1, 50, y + 3, p->name);
+        lv_obj_set_width(name, 77);
+        lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
         lv_obj_t *d = text(pl_card, &f_cn13, p->today > 0 ? C_GOOD : p->today < 0 ? C_CRIT : C_T3, 50, y + 22, "");
-        lv_label_set_text_fmt(d, "今日 %s", p->today_known ? signedc(p->today, a) : "--");
-        lv_obj_t *t = text(pl_card, &f_num22, C_T1, 0, 0, commas(p->total, b));
+        lv_label_set_text_fmt(d, "今日 %s", p->today_known ? compact_count(p->today, true, a) : "--");
+        bool large = p->total >= 100000;
+        lv_obj_t *t = text(pl_card, large ? &lv_font_montserrat_20 : &f_num22, C_T1, 0, 0,
+                           large ? compact_count(p->total, false, b) : commas(p->total, b));
         lv_obj_align(t, LV_ALIGN_TOP_RIGHT, -14, y + 9);
         if (i < n - 1 && i < 5) box(pl_card, 50, y + 39, 156, 1, C_LINE, 0);
     }
@@ -640,7 +997,11 @@ static void render(void)
         draw_fan_trend(pl_card, 94, 7);
         draw_fan_trend(pl_card, 165, 30);
     }
-    // 最新一期
+}
+
+static void render_latest(void)
+{
+    char a[24];
     if (D.has_latest) {
         if (D.hours < 1)
             lv_label_set_text(la_when, "最新一期 · 刚刚发布");
@@ -650,22 +1011,61 @@ static void render(void)
             lv_label_set_text_fmt(la_when, "最新一期 · %d 天前", D.hours / 24);
         lv_label_set_text(la_title, D.title);
         set_big(la_views, commas(D.views, a));
-        lv_label_set_text_fmt(la_inter, "互动 %s", commas(D.inter, a));
+        lv_label_set_text_fmt(la_inter, "互动 %s", D.inter < 0 ? "--" : commas(D.inter, a));
     } else {
+        lv_label_set_text(la_when, "最新一期");
         lv_label_set_text(la_title, "还没有已发布的内容");
+        set_big(la_views, "--");
+        lv_label_set_text(la_inter, "互动 --");
     }
-    render_messages(messages_connected);
-    render_studio(!D.demo);
-    // 知识站
-    if (D.has_site) {
+}
+
+static void render_current_page(void)
+{
+    if (cur_page == PG_MESSAGES) { render_messages(messages_connected); return; }
+    if (cur_page == PG_STUDIO) { render_studio(studio_connected); return; }
+    if (cur_page == PG_OPS) { render_ops(); return; }
+    if (D.magic != DATA_MAGIC) return;
+    char a[24], b[24];
+    if (cur_page == PG_OVERVIEW || cur_page == PG_PLATS) {
+        int idx[MAX_PLAT], n = 0;
+        for (int i = 0; i < D.nplat && i < MAX_PLAT; i++)
+            if (D.plat[i].total >= 0) idx[n++] = i;
+        for (int i = 0; i < n; i++)
+            for (int j = i + 1; j < n; j++)
+                if (D.plat[idx[j]].total > D.plat[idx[i]].total) {
+                    int t = idx[i];
+                    idx[i] = idx[j];
+                    idx[j] = t;
+                }
+        if (cur_page == PG_OVERVIEW) render_overview(idx, n);
+        else render_platforms(idx, n);
+    } else if (cur_page == PG_LATEST) {
+        render_latest();
+    } else if (cur_page == PG_SITE && D.has_site) {
         lv_label_set_text(st_name, D.site_name);
         set_big(st_users, commas(D.users, a));
         lv_label_set_text_fmt(st_reg, "注册 %s", signedc(D.reg, a));
         lv_label_set_text_fmt(st_vip, "VIP %s", signedc(D.vip, a));
         lv_obj_update_layout(lv_obj_get_parent(st_reg));
         lv_obj_set_x(lv_obj_get_parent(st_vip), 16 + lv_obj_get_width(lv_obj_get_parent(st_reg)) + 8);
+    } else if (cur_page == PG_REVENUE && D.has_site) {
         snprintf(b, sizeof b, "¥%s", commas(D.revenue, a));
         set_big(rv_amount, b);
+    }
+}
+
+static void render(void)
+{
+    if (D.magic != DATA_MAGIC) return;
+    shot_on = false;
+    studio_connected = !D.demo;
+    int count = (!D.demo && D.has_site) ? PG_COUNT : PG_SITE;
+    if (count != visible_pages) {
+        visible_pages = count;
+        show_page(cur_page < visible_pages ? cur_page : 0);
+    } else {
+        render_current_page();
     }
     if (D.demo) {
         lv_obj_set_style_text_font(lbl_status, &lv_font_montserrat_14, 0);
@@ -683,24 +1083,80 @@ static void render(void)
 
 // ---------- 屏幕与截图 ----------
 static lv_display_flush_cb_t orig_flush;
-static volatile bool shot_on;
+static xuan_stripe_t shot_stripe;
+static TaskHandle_t shot_reader;
+
+// The port invokes this with the LVGL lock. Never do USB I/O or wait here.
 static void flush_wrap(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
-    if (shot_on) {
-        int n = lv_area_get_width(a) * lv_area_get_height(a) * 2;
-        printf("\n#SHOT %d %d %d %d ", (int)a->x1, (int)a->y1, (int)a->x2, (int)a->y2);
-        for (int i = 0; i < n; i++) printf("%02x", px[i]);
-        printf("\n");
-        if (a->y2 >= LCD_VRES - 1) {
-            shot_on = false;
-            printf("#SHOTEND\n");
-        }
+    if (shot_on && shot_reader &&
+        xuan_copy_stripe(&shot_stripe, a->x1, a->y1, a->x2, a->y2, px)) {
+        TaskHandle_t reader = shot_reader;
+        shot_reader = NULL; // The console now owns the bytes until the next request.
+        xTaskNotifyGive(reader);
     }
     orig_flush(d, a, px);
+}
+
+static bool send_stripe(const uint8_t *pixels, int y)
+{
+    static const char hex[] = "0123456789abcdef";
+    char chunk[512];
+    printf("\n#SHOT 0 %d %d %d ", y, LCD_HRES - 1, y + XUAN_SHOT_LINES - 1);
+    for (int i = 0; i < XUAN_SHOT_BYTES; ) {
+        size_t used = 0;
+        while (i < XUAN_SHOT_BYTES && used < sizeof chunk) {
+            uint8_t v = pixels[i++];
+            chunk[used++] = hex[v >> 4];
+            chunk[used++] = hex[v & 15];
+        }
+        if (fwrite(chunk, 1, used, stdout) != used) return false;
+    }
+    return putchar('\n') != EOF;
+}
+
+static void capture_screen(void)
+{
+    uint8_t *pixels = malloc(XUAN_SHOT_BYTES);
+    if (!pixels) { puts("#SHOTERR memory\n#SHOTEND"); return; }
+    vTaskDelay(pdMS_TO_TICKS(160)); // Let page fade-in finish before the first stripe.
+    lvgl_port_lock(0);
+    shot_on = true;
+    shot_deadline = esp_timer_get_time() + 35000000LL;
+    lvgl_port_unlock();
+
+    bool complete = true;
+    for (int y = 0; y < LCD_VRES; y += XUAN_SHOT_LINES) {
+        lv_area_t rect = {0, y, LCD_HRES - 1, y + XUAN_SHOT_LINES - 1};
+        ulTaskNotifyTake(pdTRUE, 0);
+        lvgl_port_lock(0);
+        bool active = shot_on;
+        if (active) {
+            shot_stripe = (xuan_stripe_t){.pixels = pixels, .y = y};
+            shot_reader = xTaskGetCurrentTaskHandle();
+            lv_obj_invalidate_area(lv_screen_active(), &rect);
+        }
+        lvgl_port_unlock();
+        if (!active || !ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1200)) ||
+            !send_stripe(pixels, y)) {
+            complete = false;
+            break;
+        }
+    }
+    lvgl_port_lock(0);
+    complete &= shot_on;
+    shot_reader = NULL;
+    shot_stripe = (xuan_stripe_t){0};
+    shot_on = false;
+    lvgl_port_unlock();
+    free(pixels);
+    if (!complete) puts("\n#SHOTERR interrupted");
+    puts("#SHOTEND");
 }
 static void backlight(int pct)
 {
     static bool inited;
+    if (pct == backlight_level) return;
     if (!inited) {
         ledc_timer_config_t t = {.speed_mode = LEDC_LOW_SPEED_MODE, .timer_num = LEDC_TIMER_0, .duty_resolution = LEDC_TIMER_10_BIT, .freq_hz = 5000, .clk_cfg = LEDC_AUTO_CLK};
         ledc_timer_config(&t);
@@ -708,8 +1164,8 @@ static void backlight(int pct)
         ledc_channel_config(&c);
         inited = true;
     }
-    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 1023 * pct / 100);
-    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+    if (ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 1023 * pct / 100) == ESP_OK &&
+        ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0) == ESP_OK) backlight_level = pct;
 }
 static void display_init(void)
 {
@@ -745,11 +1201,35 @@ static void battery_init(void)
     i2c_device_config_t dv = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = 0x63, .scl_speed_hz = 100000};
     i2c_master_bus_add_device(bus, &dv, &cw);
 }
-static int battery_soc(void)
+static TaskHandle_t battery_worker;
+enum { BATTERY_REFRESH = 1, BATTERY_REPORT = 2 };
+
+static bool battery_read_register(void *ctx, uint8_t reg, uint8_t *out, size_t len)
 {
-    uint8_t reg = 0x04, v = 0;
-    if (!cw || i2c_master_transmit_receive(cw, &reg, 1, &v, 1, 100) != ESP_OK) return -1;
-    return v > 100 ? 100 : v;
+    (void)ctx;
+    return cw && i2c_master_transmit_receive(cw, &reg, 1, out, len, 100) == ESP_OK;
+}
+
+// One owner for the gauge. Neither HTTP timeouts nor I2C reads hold up the UI.
+static void battery_task(void *arg)
+{
+    uint32_t events = 0;
+    for (;;) {
+        xuan_battery_sample_t sample = xuan_battery_read(battery_read_register, NULL);
+        if (events & BATTERY_REPORT) {
+            char report[64];
+            xuan_battery_report(sample, report, sizeof report);
+            puts(report);
+        }
+        lvgl_port_lock(0);
+        if (shot_on) battery_pending = true;
+        else if (battery_sample.soc != sample.soc) render_battery(sample.soc);
+        battery_sample = sample;
+        if (!shot_on && !lv_obj_is_hidden(battery_panel)) update_battery_panel();
+        lvgl_port_unlock();
+        events = 0;
+        xTaskNotifyWait(0, UINT32_MAX, &events, pdMS_TO_TICKS(screen_on ? 5000 : 30000));
+    }
 }
 
 // ---------- Wi-Fi 与取数 ----------
@@ -800,76 +1280,114 @@ static bool wifi_connect(void)
     return false;
 }
 
-static char *http_buf;
-static int http_len;
-static bool http_overflow;
-#define HTTP_MAX 6144
+typedef struct {
+    char *data;
+    size_t len, capacity;
+    bool overflow;
+    xuan_clock_t clock;
+} http_body_t;
+
 static esp_err_t on_http(esp_http_client_event_t *e)
 {
-    if (e->event_id == HTTP_EVENT_ON_DATA) {
-        if (e->data_len < 0 || e->data_len >= HTTP_MAX - http_len) http_overflow = true;
-        else if (!http_overflow) {
-            memcpy(http_buf + http_len, e->data, e->data_len);
-            http_len += e->data_len;
-        }
+    http_body_t *body = e->user_data;
+    if (e->event_id == HTTP_EVENT_ON_HEADER && e->header_key && !strcasecmp(e->header_key, "Date"))
+        xuan_http_date(&body->clock, e->header_value, esp_timer_get_time());
+    if (e->event_id != HTTP_EVENT_ON_DATA || !e->data_len) return ESP_OK;
+    if (e->data_len < 0 || (size_t)e->data_len >= body->capacity - body->len) {
+        body->overflow = true;
+    } else if (!body->overflow) {
+        memcpy(body->data + body->len, e->data, e->data_len);
+        body->len += e->data_len;
     }
     return ESP_OK;
 }
+
+// Each request owns its response storage. Only the widget carries history and titles.
+static const char *fetch_json(xuan_route_t route, int *status, cJSON **out)
+{
+    static const char *paths[POLL_COUNT] = {"/api/widget", "/api/messages", "/api/operations"};
+    *status = 0;
+    *out = NULL;
+    if (!cfg_host[0]) return "未设置麦田 host";
+    if (!cfg_token[0]) return "未设置口令";
+    char url[128];
+    int len = snprintf(url, sizeof url, "%s%s%s", strstr(cfg_host, "://") ? "" : "https://", cfg_host, paths[route]);
+    if (len < 0 || len >= (int)sizeof url) return "麦田返回异常";
+    http_body_t body = {.capacity = route == POLL_WIDGET ? 6144 : 1024};
+    body.data = malloc(body.capacity);
+    if (!body.data) return "内存不足";
+    esp_http_client_config_t hc = {
+        .url = url, .event_handler = on_http, .user_data = &body,
+        .crt_bundle_attach = esp_crt_bundle_attach, .disable_auto_redirect = true,
+        .timeout_ms = route == POLL_WIDGET ? 15000 : 4000,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&hc);
+    esp_err_t err = ESP_FAIL;
+    if (client) {
+        err = esp_http_client_set_header(client, "x-widget-token", cfg_token);
+        if (err == ESP_OK) err = esp_http_client_perform(client);
+        if (err == ESP_OK) *status = esp_http_client_get_status_code(client);
+        esp_http_client_cleanup(client);
+    }
+    const char *why = NULL;
+    if (err != ESP_OK) why = "连不上麦田";
+    else if (*status == 401 || *status == 403) why = "口令不对";
+    else if (*status == 503 && route == POLL_WIDGET) why = "粉丝未更新";
+    else if (*status != 200) why = "麦田返回异常";
+    else if (body.overflow || memchr(body.data, 0, body.len)) why = "数据解析失败";
+    else {
+        body.data[body.len] = 0;
+        *out = cJSON_ParseWithLengthOpts(body.data, body.len + 1, NULL, true);
+        if (!*out) why = "数据解析失败";
+        else if (body.clock.year && cJSON_IsObject(*out)) {
+            lvgl_port_lock(0);
+            if (body.clock.sampled_us >= desk_clock.sampled_us) desk_clock = body.clock;
+            lvgl_port_unlock();
+        }
+    }
+    free(body.data);
+    if (why) ESP_LOGW(TAG, "%s err=%s code=%d", paths[route], esp_err_to_name(err), *status);
+    return why;
+}
+
 static int jint(cJSON *o, const char *k)
 {
     cJSON *v = cJSON_GetObjectItem(o, k);
-    return cJSON_IsNumber(v) ? (int)(v->valuedouble + (v->valuedouble >= 0 ? 0.5 : -0.5)) : 0;
+    if (!cJSON_IsNumber(v)) return 0;
+    if (v->valuedouble >= INT_MAX) return INT_MAX;
+    if (v->valuedouble <= INT_MIN) return INT_MIN;
+    return (int)(v->valuedouble + (v->valuedouble >= 0 ? 0.5 : -0.5));
 }
 static void jstr(cJSON *o, const char *k, char *dst, size_t n)
 {
     cJSON *v = cJSON_GetObjectItem(o, k);
-    if (cJSON_IsString(v)) strlcpy(dst, v->valuestring, n);
+    if (!n || !cJSON_IsString(v)) return;
+    const char *src = v->valuestring;
+    size_t len = strlen(src);
+    if (len >= n) {
+        len = n - 1;
+        while (len && ((unsigned char)src[len] & 0xc0) == 0x80) --len;
+    }
+    memcpy(dst, src, len);
+    dst[len] = 0;
+}
+
+static bool valid_count(const cJSON *v)
+{
+    return cJSON_IsNumber(v) && v->valuedouble >= 0 && v->valuedouble == v->valueint;
 }
 // 返回 NULL 表示成功，否则是给人看的原因
-static const char *fetch(void)
+static const char *fetch_widget(int *status)
 {
-    if (!cfg_host[0]) return "未设置麦田 host";
-    if (!cfg_token[0]) return "未设置口令";
-    char url[128];
-    // host 可以只写域名（默认 https），也可以写完整地址，比如 http://192.168.1.10:8787
-    snprintf(url, sizeof url, "%s%s/api/widget", strstr(cfg_host, "://") ? "" : "https://", cfg_host);
-    http_buf = malloc(HTTP_MAX);
-    if (!http_buf) return "内存不足";
-    http_len = 0;
-    http_overflow = false;
-    esp_http_client_config_t hc = {.url = url, .event_handler = on_http, .crt_bundle_attach = esp_crt_bundle_attach, .timeout_ms = 15000};
-    esp_http_client_handle_t c = esp_http_client_init(&hc);
-    esp_http_client_set_header(c, "x-widget-token", cfg_token);
-    esp_err_t err = esp_http_client_perform(c);
-    int code = esp_http_client_get_status_code(c);
-    esp_http_client_cleanup(c);
-    const char *why = NULL;
-    if (err != ESP_OK)
-        why = "连不上麦田";
-    else if (http_overflow)
-        why = "数据解析失败";
-    else if (code == 401)
-        why = "口令不对";
-    else if (code != 200)
-        why = "麦田返回异常";
-    cJSON *j = NULL;
-    if (!why) {
-        http_buf[http_len] = 0;
-        j = cJSON_Parse(http_buf);
-        if (!j) why = "数据解析失败";
-    }
-    free(http_buf);
-    if (why) {
-        ESP_LOGW(TAG, "fetch err=%s code=%d", esp_err_to_name(err), code);
-        return why;
-    }
+    cJSON *j;
+    const char *why = fetch_json(POLL_WIDGET, status, &j);
+    if (why) return why;
     cJSON *f = cJSON_GetObjectItem(j, "fans");
     cJSON *list = cJSON_GetObjectItem(j, "platforms");
     if (!cJSON_IsObject(f) || !cJSON_IsArray(list) ||
-        !cJSON_IsNumber(cJSON_GetObjectItem(f, "total")) ||
+        !valid_count(cJSON_GetObjectItem(f, "total")) ||
         !cJSON_IsNumber(cJSON_GetObjectItem(f, "today")) ||
-        !cJSON_IsNumber(cJSON_GetObjectItem(f, "week")) ||
-        cJSON_GetObjectItem(f, "total")->valuedouble < 0) {
+        !cJSON_IsNumber(cJSON_GetObjectItem(f, "week"))) {
         cJSON_Delete(j);
         return "数据解析失败";
     }
@@ -894,6 +1412,7 @@ static const char *fetch(void)
     cJSON_ArrayForEach(p, cJSON_GetObjectItem(j, "platforms"))
     {
         if (n->nplat >= MAX_PLAT) break;
+        if (!valid_count(cJSON_GetObjectItem(p, "total"))) continue;
         plat_t *q = &n->plat[n->nplat++];
         jstr(p, "id", q->id, sizeof q->id);
         jstr(p, "name", q->name, sizeof q->name);
@@ -904,11 +1423,16 @@ static const char *fetch(void)
         q->week_known = !cJSON_IsFalse(cJSON_GetObjectItem(p, "weekKnown"));
     }
     cJSON *l = cJSON_GetObjectItem(j, "latest");
-    if (cJSON_IsObject(l)) {
-        n->has_latest = true;
+    if (cJSON_IsObject(l) && valid_count(cJSON_GetObjectItem(l, "views")) &&
+        valid_count(cJSON_GetObjectItem(l, "hours"))) {
         jstr(l, "title", n->title, sizeof n->title);
+        n->has_latest = n->title[0] != 0;
+        cJSON *known = cJSON_GetObjectItem(l, "titleKnown");
+        n->latest_untitled = cJSON_IsBool(known) ? cJSON_IsFalse(known) : xuan_legacy_video_id(n->title);
+        if (n->latest_untitled && xuan_legacy_video_id(n->title))
+            strcpy(n->title, "抖音 · 暂无标题");
         n->views = jint(l, "views");
-        n->inter = jint(l, "inter");
+        n->inter = valid_count(cJSON_GetObjectItem(l, "inter")) ? jint(l, "inter") : -1;
         n->hours = jint(l, "hours");
     }
     cJSON *studio=cJSON_GetObjectItem(j,"studio");
@@ -950,167 +1474,157 @@ static const char *fetch(void)
     return NULL;
 }
 
-// Read-only message badges, independent of follower snapshots and operations.
-static void fetch_messages(bool wifi_ok)
+// Run on LVGL's thread so a slow Wi-Fi connection cannot delay cache expiry.
+static void expire_messages(lv_timer_t *timer)
 {
-    bool received=false;
-    xuan_message_t next[2]={0};
-    int64_t started=esp_timer_get_time();
-    if(wifi_ok&&cfg_host[0]&&cfg_token[0]){
-        char url[128];
-        snprintf(url,sizeof url,"%s%s/api/messages",strstr(cfg_host,"://")?"":"https://",cfg_host);
-        http_buf=malloc(HTTP_MAX);
-        if(http_buf){
-            http_len=0;http_overflow=false;
-            esp_http_client_config_t hc={.url=url,.event_handler=on_http,.crt_bundle_attach=esp_crt_bundle_attach,.timeout_ms=4000};
-            esp_http_client_handle_t c=esp_http_client_init(&hc);
-            if(c){
-                esp_http_client_set_header(c,"x-widget-token",cfg_token);
-                esp_err_t err=esp_http_client_perform(c);
-                int code=esp_http_client_get_status_code(c);
-                esp_http_client_cleanup(c);
-                if(err==ESP_OK&&!http_overflow&&code==200){
-                    http_buf[http_len]=0;
-                    cJSON *j=cJSON_Parse(http_buf);
-                    cJSON *sources[]={cJSON_GetObjectItem(j,"douyin"),cJSON_GetObjectItem(j,"xhs")};
-                    received=cJSON_IsObject(sources[0])&&cJSON_IsObject(sources[1]);
-                    if(received)for(int i=0;i<2;i++){
-                        cJSON *badge=cJSON_GetObjectItem(sources[i],"badge");
-                        cJSON *at=cJSON_GetObjectItem(sources[i],"checkedAt");
-                        cJSON *ttl=cJSON_GetObjectItem(sources[i],"validForSeconds");
-                        if(cJSON_IsString(badge)&&cJSON_IsString(at)&&cJSON_IsNumber(ttl))
-                            xuan_message_set(&next[i],badge->valuestring,at->valuestring,ttl->valuedouble,started);
-                    }
-                    cJSON_Delete(j);
-                }
-            }
-            free(http_buf);http_buf=NULL;
+    (void)timer;
+    int64_t now = esp_timer_get_time();
+    bool changed = false;
+    for (int i = 0; i < 2; i++) {
+        if (message_cache[i].badge[0] && !xuan_message_known(&message_cache[i], now)) {
+            memset(&message_cache[i], 0, sizeof message_cache[i]);
+            changed = true;
         }
     }
-    lvgl_port_lock(0);
-    messages_connected=received;
-    if(received)memcpy(message_cache,next,sizeof next);
-    render_messages(messages_connected);
-    lvgl_port_unlock();
+    if (changed) render_messages(messages_connected);
 }
 
-// Separate authenticated aggregate route, independent from social history.
-static void fetch_ops(bool wifi_ok)
+static bool fetch_messages(bool online, int *status)
 {
-    int source=0,counts[XUAN_OPS_COUNT]={0};
-    bool received=false;
-    if(wifi_ok&&cfg_host[0]&&cfg_token[0]){
-        char url[128];
-        snprintf(url,sizeof url,"%s%s/api/operations",strstr(cfg_host,"://")?"":"https://",cfg_host);
-        http_buf=malloc(HTTP_MAX);
-        if(http_buf){
-            http_len=0;http_overflow=false;
-            esp_http_client_config_t hc={.url=url,.event_handler=on_http,.crt_bundle_attach=esp_crt_bundle_attach,.timeout_ms=4000};
-            esp_http_client_handle_t c=esp_http_client_init(&hc);
-            if(c){
-                esp_http_client_set_header(c,"x-widget-token",cfg_token);
-                esp_err_t err=esp_http_client_perform(c);
-                int code=esp_http_client_get_status_code(c);
-                esp_http_client_cleanup(c);
-                if(err==ESP_OK&&!http_overflow&&code==200){
-                    http_buf[http_len]=0;
-                    cJSON *j=cJSON_Parse(http_buf);
-                    const char *keys[]={"drafts","exported","attention","platformAttention","overdue","reviewDue"};
-                    cJSON *src=cJSON_GetObjectItem(j,"source"),*total=cJSON_GetObjectItem(j,"total");
-                    double values[XUAN_OPS_COUNT];bool valid=cJSON_IsString(src)&&cJSON_IsNumber(total);
-                    for(int i=0;i<XUAN_OPS_COUNT;i++){
-                        cJSON *v=cJSON_GetObjectItem(j,keys[i]);
-                        if(!cJSON_IsNumber(v)){valid=false;values[i]=-1;}else values[i]=v->valuedouble;
-                    }
-                    if(valid&&xuan_ops_valid(values,total->valuedouble)){
-                        source=!strcmp(src->valuestring,"demo")?1:!strcmp(src->valuestring,"live")?2:0;
-                        if(source){received=true;for(int i=0;i<XUAN_OPS_COUNT;i++)counts[i]=(int)values[i];}
-                    }
-                    cJSON_Delete(j);
-                }
-            }
-            free(http_buf);http_buf=NULL;
-        }
+    xuan_message_t next[2] = {0};
+    int64_t started = esp_timer_get_time();
+    cJSON *j = NULL;
+    bool received = online && !fetch_json(POLL_MESSAGES, status, &j);
+    const char *ids[] = {"douyin", "xhs"};
+    for (int i = 0; received && i < 2; i++) {
+        cJSON *item = cJSON_GetObjectItem(j, ids[i]);
+        cJSON *badge = cJSON_GetObjectItem(item, "badge");
+        cJSON *at = cJSON_GetObjectItem(item, "checkedAt");
+        cJSON *ttl = cJSON_GetObjectItem(item, "validForSeconds");
+        // An explicit unknown is authoritative. A malformed response is a failed refresh.
+        if (cJSON_IsNull(badge) && cJSON_IsNumber(ttl) && ttl->valuedouble == 0) continue;
+        received = cJSON_IsString(badge) && cJSON_IsString(at) && cJSON_IsNumber(ttl) &&
+                   xuan_message_set(&next[i], badge->valuestring, at->valuestring, ttl->valuedouble, started);
     }
+    cJSON_Delete(j);
     lvgl_port_lock(0);
-    ops_fresh=received;
-    if(received){ops_source=source;memcpy(ops_counts,counts,sizeof counts);}
+    messages_connected = received;
+    if (received) memcpy(message_cache, next, sizeof next);
+    render_messages(received);
+    lvgl_port_unlock();
+    return received;
+}
+
+static bool fetch_ops(bool online, int *status)
+{
+    static const char *keys[] = {"drafts", "exported", "attention", "platformAttention", "overdue", "reviewDue"};
+    int source = 0;
+    double values[XUAN_OPS_COUNT];
+    cJSON *j = NULL;
+    if (online && !fetch_json(POLL_OPS, status, &j)) {
+        cJSON *src = cJSON_GetObjectItem(j, "source"), *total = cJSON_GetObjectItem(j, "total");
+        for (int i = 0; i < XUAN_OPS_COUNT; i++) {
+            cJSON *v = cJSON_GetObjectItem(j, keys[i]);
+            values[i] = cJSON_IsNumber(v) ? v->valuedouble : -1;
+        }
+        if (cJSON_IsString(src) && cJSON_IsNumber(total) && xuan_ops_valid(values, total->valuedouble))
+            source = !strcmp(src->valuestring, "demo") ? 1 : !strcmp(src->valuestring, "live") ? 2 : 0;
+    }
+    cJSON_Delete(j);
+    lvgl_port_lock(0);
+    ops_fresh = source != 0;
+    if (ops_fresh) {
+        ops_source = source;
+        for (int i = 0; i < XUAN_OPS_COUNT; i++) ops_counts[i] = (int)values[i];
+    }
     render_ops();
     lvgl_port_unlock();
+    return source != 0;
 }
-static volatile bool want_refresh = true;
-static volatile int64_t last_input_us;
+static atomic_bool want_refresh = true;
+static void refresh_routes(xuan_poll_t polls[POLL_COUNT], bool force, bool online)
+{
+    int64_t now = esp_timer_get_time();
+    int status = 0;
+    if (xuan_poll_due(&polls[POLL_MESSAGES], now, force)) {
+        bool ok = fetch_messages(online, &status);
+        xuan_poll_finish(&polls[POLL_MESSAGES], POLL_MESSAGES, status, ok, esp_timer_get_time());
+    }
+    if (xuan_poll_due(&polls[POLL_WIDGET], now, force)) {
+        status = 0;
+        const char *why = online ? fetch_widget(&status) : "Wi-Fi 连不上";
+        if (why) {
+            set_status(why);
+            lvgl_port_lock(0);
+            render_studio(false);
+            lvgl_port_unlock();
+        }
+        xuan_poll_finish(&polls[POLL_WIDGET], POLL_WIDGET, status, !why, esp_timer_get_time());
+    }
+    lvgl_port_lock(0);
+    // A badge-only installation has no widget snapshot to dismiss the boot screen.
+    if (splash && messages_connected) show_page(PG_MESSAGES);
+    lvgl_port_unlock();
+    if (xuan_poll_due(&polls[POLL_OPS], now, force)) {
+        status = 0;
+        bool ok = fetch_ops(online, &status);
+        xuan_poll_finish(&polls[POLL_OPS], POLL_OPS, status, ok, esp_timer_get_time());
+    }
+}
+
 static void net_task(void *arg)
 {
-    int64_t next_try = 0;
-    unsigned failures = 0;
+    xuan_poll_t polls[POLL_COUNT] = {0};
     bool previous_wifi = false;
     while (1) {
         int64_t now = esp_timer_get_time();
-        bool lost_wifi = previous_wifi && !wifi_up;
-        if (want_refresh || lost_wifi || now >= next_try) {
-            want_refresh = false;
-            if (demo_mode) {
-                // Display remains visibly marked as a mock snapshot; no network requests.
-            } else if (!cfg_ssid[0][0]) {
-                set_status("未设置 Wi-Fi");
-            } else {
-                set_status("正在更新…");
-                bool ok = wifi_connect();
+        bool force = atomic_exchange(&want_refresh, false) || (previous_wifi && !wifi_up);
+        bool due = force;
+        for (int i = 0; i < POLL_COUNT; i++) due |= xuan_poll_due(&polls[i], now, false);
+        if (due) {
+            force |= !wifi_up;
+            if (xuan_poll_due(&polls[POLL_WIDGET], now, force)) set_status("正在更新…");
+            bool online = wifi_connect();
+            if (force || !online) {
                 lvgl_port_lock(0);
-                lv_obj_set_style_bg_color(wifi_dot, lv_color_hex(ok ? C_WARM : C_T3), 0);
+                lv_obj_set_style_bg_color(wifi_dot, lv_color_hex(online ? C_WARM : C_T3), 0);
                 lvgl_port_unlock();
-                const char *why = ok ? fetch() : "Wi-Fi 连不上";
-                if (why) {
-                    if (failures < 6) failures++;
-                    // Keep cached numeric values but clearly mark the failure.
-                    set_status(why);
-                    lvgl_port_lock(0);
-                    render_studio(false);
-                    lvgl_port_unlock();
-                } else {
-                    failures = 0;
-                }
-                fetch_messages(ok);
-                fetch_ops(ok);
             }
-            previous_wifi = wifi_up;
-            next_try = esp_timer_get_time() + (int64_t)xuan_retry_seconds(failures) * 1000000;
-        }
-        // Expire cached badges even during a network outage; never retain across reboot.
-        lvgl_port_lock(0);
-        bool badge_expired=false;
-        for(int i=0;i<2;i++)if(message_cache[i].badge[0]&&!xuan_message_known(&message_cache[i],esp_timer_get_time())){
-            memset(&message_cache[i],0,sizeof message_cache[i]);badge_expired=true;
-        }
-        if(badge_expired)render_messages(messages_connected);
-        lvgl_port_unlock();
-        int soc = battery_soc();
-        if (soc >= 0) {
-            lvgl_port_lock(0);
-            lv_obj_set_width(batt_fill, 2 + 20 * soc / 100);
-            lv_obj_set_style_bg_color(batt_fill, lv_color_hex(soc <= 15 ? C_CRIT : soc <= 30 ? 0xff9f0a : C_GOOD), 0);
-            lvgl_port_unlock();
+            refresh_routes(polls, force || !online, online);
+            previous_wifi = online;
         }
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 
 // ---------- 按键 ----------
-enum { K_NONE, K_UP, K_DOWN, K_OK, K_OK_LONG };
-static bool screen_on = true;
 static void wake_screen(void)
 {
-    last_input_us = esp_timer_get_time();
+    last_input_ms = (unsigned)(esp_timer_get_time() / 1000);
+    manual_page = true;
+    backlight(display_menu ? draft.brightness : display_settings.brightness);
     if (!screen_on) {
         screen_on = true;
-        backlight(85);
+        if (battery_worker) xTaskNotify(battery_worker, BATTERY_REFRESH, eSetBits);
     }
 }
 static void on_key(int k)
 {
     lvgl_port_lock(0);
-    if (cur_page == PG_REVENUE && rv_input) {
+    shot_on = false;
+    wake_screen();
+    if (k == K_WAKE) { lvgl_port_unlock(); return; }
+    if (k == K_DOWN_LONG && cur_page == PG_REVENUE) k = K_DOWN;
+    if (display_menu) {
+        menu_key(k);
+    } else if (!lv_obj_is_hidden(battery_panel)) {
+        close_battery_panel(battery_timeout);
+    } else if (k == K_DOWN_LONG) {
+        open_display_menu();
+    } else if (k == K_OK_LONG && cur_page != PG_REVENUE) {
+        open_battery_panel();
+        if (battery_worker) xTaskNotify(battery_worker, BATTERY_REFRESH, eSetBits);
+    } else if (cur_page == PG_REVENUE && rv_input) {
         int n = strlen(cfg_pin), len = strlen(rv_buf);
         rv_buf[len] = k == K_UP ? 'U' : k == K_DOWN ? 'D' : 'O';
         rv_buf[len + 1] = 0;
@@ -1129,7 +1643,7 @@ static void on_key(int k)
         show_page((cur_page + visible_pages - 1) % visible_pages);
     } else if (k == K_DOWN) {
         show_page((cur_page + 1) % visible_pages);
-    } else if (k == K_OK && cur_page == PG_REVENUE && !rv_unlocked) {
+    } else if ((k == K_OK || k == K_OK_LONG) && cur_page == PG_REVENUE && !rv_unlocked) {
         rv_input = true;
         rv_buf[0] = 0;
         lv_label_set_text(rv_hint, "请按键输入密码");
@@ -1151,36 +1665,24 @@ static void key_task(void *arg)
     adc_cali_handle_t cali = NULL;
     adc_cali_curve_fitting_config_t cf = {.unit_id = ADC_UNIT_1, .chan = BTN_ADC_CHANNEL, .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT};
     adc_cali_create_scheme_curve_fitting(&cf, &cali);
-    int prev = K_NONE, stable = 0, held = K_NONE;
+    xuan_keys_t keys = {0};
     while (1) {
         int raw = 0, mv = 3000;
-        adc_oneshot_read(adc, BTN_ADC_CHANNEL, &raw);
-        adc_cali_raw_to_voltage(cali, raw, &mv);
-        int k = key_of(mv);
-        stable = k == prev ? stable + 1 : 0;
-        prev = k;
-        if (stable == 2 && k != held) { // 连续三次一致才算
-            held = k;
-            if (k != K_NONE) {
-                bool was_on = screen_on;
-                wake_screen();
-                if (was_on) on_key(k); // 熄屏时第一下只点亮
-            }
-        }
-        // 自动熄屏与深睡
-        int64_t idle = esp_timer_get_time() - last_input_us;
-        if (screen_on && idle > 60LL * 1000000) {
-            screen_on = false;
-            backlight(0);
+        int k = K_NONE;
+        if (cali && adc_oneshot_read(adc, BTN_ADC_CHANNEL, &raw) == ESP_OK &&
+            adc_cali_raw_to_voltage(cali, raw, &mv) == ESP_OK)
+            k = xuan_key_update(&keys, key_of(mv), esp_timer_get_time(), screen_on);
+        if (k != K_NONE) on_key(k);
+        if (demo_mode && !screen_on && !keys.held) {
             lvgl_port_lock(0);
-            if (cur_page == PG_REVENUE) rv_relock();
+            bool sleep = !screen_on && !shot_on && display_settings.mode == DISPLAY_PORTABLE &&
+                         (uint32_t)(esp_timer_get_time() / 1000) - last_input_ms >= 300000;
             lvgl_port_unlock();
-        }
-        if (cfg_sleep && demo_mode && idle > 300LL * 1000000) { // live monitor keeps syncing with backlight off
-            ESP_LOGI(TAG, "deep sleep");
-            esp_wifi_stop();
-            esp_deep_sleep_enable_gpio_wakeup(BIT(0), ESP_GPIO_WAKEUP_GPIO_LOW);
-            esp_deep_sleep_start();
+            if (sleep) {
+                ESP_LOGI(TAG, "deep sleep");
+                esp_deep_sleep_enable_gpio_wakeup(BIT(0), ESP_GPIO_WAKEUP_GPIO_LOW);
+                esp_deep_sleep_start();
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -1226,30 +1728,84 @@ static void handle_line(char *s)
         }
         cfg_set("pin", a);
         printf("#OK pin (reboot)\n");
-    } else if (!strcmp(s, "sleep") && a) {
-        cfg_sleep = atoi(a);
-        cfg_set_i("sleep", cfg_sleep);
-        printf("#OK sleep=%d\n", cfg_sleep);
+    } else if (!strcmp(s, "sleep")) {
+        if (!a || (strcmp(a, "0") && strcmp(a, "1"))) {
+            puts("#ERR usage: sleep <0|1>");
+            return;
+        }
+        lvgl_port_lock(0);
+        xuan_display_t next = display_settings;
+        next.mode = a[0] == '0' ? DISPLAY_DESK : DISPLAY_PORTABLE;
+        bool saved = !display_menu && apply_display(next);
+        lvgl_port_unlock();
+        if (saved) printf("#OK sleep=%s\n", a);
+        else puts("#ERR display busy or save failed");
+    } else if (!strcmp(s, "preview")) {
+        lvgl_port_lock(0);
+        bool accepted = preview_display(a);
+        lvgl_port_unlock();
+        puts(accepted ? "#OK preview" : "#ERR close menu, use preview <desk|rotate|off>");
+    } else if (!strcmp(s, "display") && !a) {
+        static const char *modes[] = {"portable", "desk", "rotate"};
+        lvgl_port_lock(0);
+        xuan_display_t d = display_settings;
+        xuan_clock_t now;
+        bool synced = xuan_clock_now(desk_clock, esp_timer_get_time(), &now);
+        bool preview = preview_until_us != 0;
+        int current = cur_page, level = backlight_level;
+        const char *overlay = display_menu ? "settings" : !lv_obj_is_hidden(battery_panel) ? "battery" : "none";
+        lvgl_port_unlock();
+        printf("#DISPLAY mode=%s brightness=%u off_s=%u dwell_s=%u synced=%d page=%d light=%d overlay=%s preview=%d\n",
+               modes[d.mode], (unsigned)d.brightness, (unsigned)d.off_seconds, (unsigned)d.dwell_seconds,
+               synced, current, level, overlay, preview);
+    } else if (!strcmp(s, "time")) {
+        xuan_clock_t sync;
+        if (!xuan_http_date(&sync, a, esp_timer_get_time())) {
+            puts("#ERR expected UTC HTTP date");
+            return;
+        }
+        lvgl_port_lock(0);
+        desk_clock = sync;
+        lvgl_port_unlock();
+        puts("#OK time");
     } else if (!strcmp(s, "key") && a) {
-        wake_screen();
-        on_key(a[0] == 'u' ? K_UP : a[0] == 'd' ? K_DOWN : K_OK);
+        int key = !strcmp(a, "long") ? K_OK_LONG : !strcmp(a, "settings") ? K_DOWN_LONG :
+                  !strcmp(a, "up") || !strcmp(a, "u") ? K_UP :
+                  !strcmp(a, "down") || !strcmp(a, "d") ? K_DOWN :
+                  !strcmp(a, "ok") || !strcmp(a, "o") ? K_OK : K_NONE;
+        if (!key) { puts("#ERR usage: key <up|down|ok|long|settings>"); return; }
+        on_key(key);
         printf("#OK key\n");
     } else if (!strcmp(s, "page") && a) {
-        wake_screen();
         lvgl_port_lock(0);
+        wake_screen();
+        cancel_display_menu();
+        close_battery_panel(battery_timeout);
         show_page(atoi(a));
         lvgl_port_unlock();
         printf("#OK page\n");
     } else if (!strcmp(s, "shot")) {
-        lvgl_port_lock(0);
-        shot_on = true;
-        lv_obj_invalidate(lv_screen_active());
-        lvgl_port_unlock();
+        capture_screen();
     } else if (!strcmp(s, "refresh")) {
         want_refresh = true;
         printf("#OK refresh\n");
+    } else if (!strcmp(s, "battery")) {
+        if (battery_worker) xTaskNotify(battery_worker, BATTERY_REPORT, eSetBits);
+        else puts("#BATTERY soc=unknown mv=unknown");
+    } else if (!strcmp(s, "status")) {
+        lv_mem_monitor_t mem;
+        lvgl_port_lock(0);
+        lv_mem_monitor(&mem);
+        lvgl_port_unlock();
+        printf("#STATUS version=%s uptime_s=%u reset=%d wifi=%d demo=%d heap_min=%u lv_free=%u lv_largest=%u\n",
+               esp_app_get_description()->version, (unsigned)(esp_timer_get_time() / 1000000),
+               (int)esp_reset_reason(), wifi_up, demo_mode, (unsigned)esp_get_minimum_free_heap_size(),
+               (unsigned)mem.free_size, (unsigned)mem.free_biggest_size);
     } else if (!strcmp(s, "info")) {
-        printf("#INFO wifi0=%s host=%s token=%s pinlen=%d sleep=%d heap=%u min=%u up=%d\n", cfg_ssid[0], cfg_host, cfg_token[0] ? "set" : "unset", (int)strlen(cfg_pin), cfg_sleep,
+        lvgl_port_lock(0);
+        bool sleep = display_settings.mode == DISPLAY_PORTABLE;
+        lvgl_port_unlock();
+        printf("#INFO wifi0=%s host=%s token=%s pinlen=%d sleep=%d heap=%u min=%u up=%d\n", cfg_ssid[0], cfg_host, cfg_token[0] ? "set" : "unset", (int)strlen(cfg_pin), sleep,
                (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size(), wifi_up);
     } else if (!strcmp(s, "reboot")) {
         esp_restart();
@@ -1276,15 +1832,13 @@ static void console_task(void *arg)
 void app_main(void)
 {
     esp_err_t e = nvs_flash_init();
-    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        nvs_flash_erase();
-        nvs_flash_init();
-    }
-    cfg_load();
+    if (e == ESP_OK) cfg_load();
+    else ESP_LOGE(TAG, "NVS unavailable (%s), leaving stored data intact", esp_err_to_name(e));
     demo_mode = !has_live_config();
     display_init();
     lvgl_port_lock(0);
     build_ui();
+    if (!demo_mode) lv_timer_create(expire_messages, 1000, NULL);
     if (demo_mode) {
         load_demo();
         ops_source=1;ops_fresh=true;
@@ -1296,14 +1850,16 @@ void app_main(void)
         render_messages(false); render_studio(false);
     } else {
         memset(&D, 0, sizeof(D)); // no mock/cached fake counts in live mode
-        build_splash("正在连接…");
+        if (display_settings.mode == DISPLAY_PORTABLE) build_splash("正在连接…");
+        else lv_label_set_text(lbl_status, "正在连接…");
     }
+    backlight(display_settings.brightness);
+    last_input_ms = (unsigned)(esp_timer_get_time() / 1000);
     lvgl_port_unlock();
-    backlight(85);
-    last_input_us = esp_timer_get_time();
     battery_init();
-    wifi_init();
+    xTaskCreate(battery_task, "battery", 4096, NULL, 4, &battery_worker);
+    if (!demo_mode) wifi_init();
     xTaskCreate(console_task, "console", 4096, NULL, 4, NULL);
     xTaskCreate(key_task, "keys", 4096, NULL, 6, NULL);
-    xTaskCreate(net_task, "net", 8192, NULL, 5, NULL);
+    if (!demo_mode) xTaskCreate(net_task, "net", 8192, NULL, 5, NULL);
 }
