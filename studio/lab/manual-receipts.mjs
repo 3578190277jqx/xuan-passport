@@ -225,10 +225,14 @@ export function compareManualMetrics(file,projectRoot,dbfile,input,now=Date.now(
  });
  const empty=(r,state)=>({id:r.id,state,observation:null});
  const result=(a,b,duplicate=false)=>{
-  const comparable=!!a.observation&&!!b.observation&&!duplicate;
+  const observed=!!a.observation&&!!b.observation;
+  // Both samples can belong to the same D3/D7 window yet be many hours apart.
+  // Use the same maximum age gap as automated same-platform reviews.
+  const ageMismatch=observed&&(!Number.isFinite(a.observation.ageHours)||!Number.isFinite(b.observation.ageHours)||Math.abs(a.observation.ageHours-b.observation.ageHours)>3);
+  const comparable=observed&&!duplicate&&!ageMismatch;
   const ar=a.observation?.interactionRate,br=b.observation?.interactionRate;
   const delta=comparable?{views:b.observation.metrics.views-a.observation.metrics.views,interactionRatePoints:ar!=null&&br!=null?Math.round((br-ar)*100)/100:null}:null;
-  return {source:'user_reported',platform,days,before:a,after:b,comparable,reason:duplicate?'same_post':comparable?null:'missing_window',delta};
+  return {source:'user_reported',platform,days,before:a,after:b,comparable,reason:duplicate?'same_post':ageMismatch?'age_mismatch':comparable?null:'missing_window',delta};
  };
  if(!fs.existsSync(file))return result(...refs.map(r=>empty(r,'missing_link')));
  const db=new DatabaseSync(file,{readOnly:true});

@@ -13,13 +13,13 @@ node studio/lab/server.mjs --serve --demo-only --port=0
 2. `node studio/lab/server.mjs --serve` 进入本机实验室；填写真实的素材事实、目标受众和目的。模板草案无需模型；Ollama 模式只连接本机 127.0.0.1:11434，需用户自己启动 Ollama、选择已安装本地模型，不自动下载模型、不使用云模型。参考 [Ollama structured output](https://docs.ollama.com/capabilities/structured-outputs)。
 3. 生成三个平台的短标题、各两种开头、正文、标签、素材编号。编号是可追溯提示，不是事实准确性证明；人工核对内容与原文，界面提示夸张承诺或泛点击诱导措辞。
 4. 在 studio/runtime/projects/<作品编号>/ 放置真正的视频和相应比例封面；确认相对文件路径。选开头并修改标题、正文，锁定当前版本，用人工确认勾选后导出。严格验证路径、结构和版本摘要；不覆盖已有 publish.json 或 xuan-review.json。后者保留已审版本、素材编号和所选开头，登记前检查计划摘要，发现改动拒绝推进。正式上传前麦田插件仍需进行媒体及平台字段校验。
-5. 点击“登记至麦田日历”：只调用上游 plan，检查实际数据库的作品和三个待处理平台任务；重复同一计划不再登记，ID冲突或状态不完整拒绝覆盖。没有浏览器上传、自动发布或守护进程。
+5. 点击“登记至麦田日历”：通过固定上游 SQLite 接口单事务登记，检查实际数据库的作品和三个待处理平台任务；重复同一计划不再登记，ID冲突或状态不完整拒绝覆盖。没有浏览器上传、自动发布或守护进程。
 6. 通过 studio/cli.mjs web 进入麦田工作台（或显式启动后打开界面链接）；本人主动登录、选择平台填表、确认发布。
 7. 作品实际发布并采集后，可用两个真实作品ID、同一平台、发布后第1/3/7天做复盘。实际发布时间缺失、数据缺失、播放不足100、采样时间差超过3小时都不给结论；不以计划时间冒充实际发布。生成下一期实验卡只建议控制变量复测，不称随机对照因果结论。
 
 ## 验证
 - RTX 4070 SUPER 12GB 上，用本地已安装 qwen2.5:7b、合成素材两次真实生成：约10.6秒、8.0秒。第二次至少两条素材编号/平台，各2种开头；标题仍需人工校正，质量提示可识别泛营销措辞。仅单组短素材，不代表总体性能或准确率。
-- 后端 24 项自动化测试；通过本机 HTTP 工作台完成模拟文案审核、临时项目导出和真实上游计划登记两次，验证不重复。
+- 在 `backend/` 执行 `node --test tests/release-smoke.test.mjs`。测试会用临时媒体、数据库和回环地址的 HTTP 服务完成草稿审核、导出、登记及去重，并核对两个工牌接口。未确认时登记被拒绝，成功后抖音、小红书、B 站各一条待处理任务。
 - 真浏览器检查模板草案、三平台、开头选择、版本锁定和模拟复盘。真实社交账号、实际媒体上传与发布未验证，仍保持停止。
 - 数据、配置、素材和实验过程只存本机 runtime；模型接口不会访问任何社交账号，不把素材发给第三方。仅本机访问与临时会话令牌，不建议暴露公网。
 ## 本地草稿库与可恢复分发流程
@@ -66,7 +66,7 @@ node studio/lab/server.mjs --serve --demo-only --port=0
 - 素材快速检查仅校验文件位置、存在性与大小；即使大小相同也展示“摘要待核”，不会把快照当成完整 SHA-256 校验。完整校验仍在打开作品、审核导出和登记前进行。
 - 实验复盘提醒依据实际记录的对应平台发布时间和实验卡指定 1/3/7 天窗口，不以计划时间代替真实发布时间；无真实样本时不生成复盘结果。
 - 数据源缺失、凭据损坏、任务不完整均保留已知事实并提示；只读查询不创建数据库，不读账号凭据、浏览器、私信正文或平台链接。示例模式为独立合成数据。
-- 32 项自动化测试覆盖运营聚合与窗口、过期/异常、版本冲突、素材大小变化、实际发布复盘与结果保存等。真实账号与服务仍暂停。
+- 自动化测试覆盖运营聚合与窗口、过期与异常、版本冲突、素材大小变化、发布复盘与结果保存，使用独立测试数据。
 
 ## ESP32 operations page (XUAN / TODO)
 
@@ -76,7 +76,7 @@ Opt-in only, no real collection or publishing is required. From the backend work
 
 ## Local asset catalog / 本地素材库
 
-Enter an existing work ID and click 查找素材 to list MP4, PNG and JPEG candidates directly inside that work directory. The catalog exposes only relative names, file kind and byte size, never file contents, absolute paths, subdirectories or symlink targets. It scans at most 256 entries and displays up to 64 candidates, with an explicit truncation notice; nested assets can still be entered manually. Assign a video or a cover slot from the results. Selection invalidates the previous review; pixel dimensions, ratios, duration and SHA-256 are checked only by the existing explicit media preflight, not by catalog discovery. The demo mode cannot list real assets. No upload, copy, rename, database mutation or publication is performed by discovery.
+Enter an existing work ID and click 查找素材 to list MP4, PNG and JPEG candidates directly inside that work directory. The catalog exposes only relative names, file kind and byte size, never file contents, absolute paths or symlink targets. By default it scans the work root; enter an optional relative subfolder (for example `media/covers`) to scan exactly that directory, not recurse. Every component must be an existing regular directory, with links, traversal and hidden paths refused. It scans at most 256 entries and displays up to 64 candidates, with an explicit truncation notice. The selected media path includes the subfolder and still requires preflight and review. Assign a video or a cover slot from the results. Selection invalidates the previous review; pixel dimensions, ratios, duration and SHA-256 are checked only by the existing explicit media preflight, not by catalog discovery. The demo mode cannot list real assets. No upload, copy, rename, database mutation or publication is performed by discovery. If this is a new work and its directory is missing, the catalog offers an explicit prepare-folder button. It creates only `projects/<work-id>` under an initialized local workspace, never moves, uploads or overwrites files, and refuses a symlink, conflicting path or invalid work ID. An existing regular folder is left intact. The displayed location is relative to the configured Studio runtime, not an absolute private path. Put the media there and scan again; demo mode cannot prepare folders.
 
 ## 已审核文案手动复制
 
@@ -158,3 +158,11 @@ Before recording the first observation for a current public-link revision, use t
 ### 导出人工观察记录
 
 在当前链接的人工运营复盘中，点击“导出当前链接观察记录 CSV”。导出该链接版本的所有本人录入观察（按实际观察时间升序，上限 10000 条；超限拒绝而不截断），保留实际发布时间、观察时间、作品 ID、审核哈希、播放/阅读、互动指标与未知值。旧链接版本不会混入，链接变化时返回冲突并要求刷新；不包含公开作品链接、账号信息或本地路径，不访问平台、不修改数据。CSV 仅是本人记录，未经平台独立核验。
+
+### Interrupted export recovery
+
+If an export was interrupted after a complete v2 `xuan-review.json` was saved but before `publish.json` exists, reopen the same draft, preflight the same media, explicitly confirm and export again. The Lab will recreate only the missing plan when the original approved content, choices, schedule and media manifest match exactly; the original receipt is preserved byte-for-byte. Registration is refused while either file is missing. If the receipt is damaged, the content or media has changed, or a partial/existing plan is present, recovery will not overwrite anything; keep the original files and use a new work ID for a different review. No upload or publication is performed.
+
+### Atomic local calendar registration
+
+The Lab uses the pinned Maitian database API in a dedicated subprocess, not the general hub CLI. The reviewed plan and media are rechecked; episode, immutable plan snapshot, three platform tasks and the plan log are committed together in one SQLite writer transaction. A failure or interruption before commit leaves none of them, so an unchanged reviewed export can be retried. Identical existing registrations remain idempotent; pre-existing incomplete/conflicting records (including orphan tasks) are refused, never automatically deleted or repaired. The separate upstream CLI is unchanged. No browser, notification, upload or publication is invoked by this Lab registration.

@@ -27,17 +27,25 @@ node studio/cli.mjs web
 - `node studio/cli.mjs review <作品ID>`：读取已采集的作品复盘。真实账号数据需要后续本人授权采集或在麦田工作台手动采集。
 - `node studio/cli.mjs summary live`：汇总当前正式工作库，无库/读取失败时输出 null，不冒充零。
 
-## 工牌第五页
-旧的四页保留；新增 CREATOR STUDIO，显示待处理、等待人工确认、已定时、已发布、异常、未知的**平台任务条数**（不是作品数）。模拟与正式明确区分；缓存变灰；无数据显示 --。要关联工作台，在以后明确恢复运行时，添加以下环境变量再启动原本的只读后端：
-```powershell
-$env:XUAN_STUDIO_DB = (Resolve-Path 'studio/runtime/hub.db').Path
-$env:XUAN_STUDIO_MODE = 'live'
-```
-演示验证也可用 studio/maitian/demo/hub.db 和 demo 模式，不把演示标为真实。后端只读 SQLite 并聚合状态，不读取作品正文或公开任何可写入口。正常 widget 数据可用时追加 studio 字段；未配置、库不存在、读失败时返回 null。不改变原角标、粉丝及作品数据来源。
-固件升级需另行确认设备，禁止自动刷写。
+## 本地分发和工牌联动
 
-## 当前验证与限制
-本地真实浏览器验证了上游模拟大屏、分发日历和每期复盘；用独立数据库验证只读汇总与认证。未登录真实账号、未上传、未发布、没有把真实采集后台重新打开。麦田平台填写和账号登录行为仍依赖上游适配器及浏览器插件，平台变动时需重新验收。上游 MIT 许可保留在子模块，Xuan 新增适配器与固件使用本仓库 MIT 许可。
+1. 从仓库根目录执行 `node studio/lab/server.mjs --serve`，打开 [内容实验室](http://127.0.0.1:8791/)。完成素材预检、锁定和审核导出后，单独点击登记。三条平台任务在同一事务中写入麦田，重复登记同一计划不会重复创建任务。
+2. 用 `node studio/cli.mjs summary live` 检查任务数。登记后的初始状态是待处理。本人主动启动填表可能向所选平台传输素材，最终发布仍需在平台确认。手工回执只保存本地记录。
+3. 在启动监控服务的终端指定工作区目录。示例使用默认目录，若工作区独立存放请改成实际绝对路径。
+
+```powershell
+$env:XUAN_STUDIO_RUNTIME = (Resolve-Path 'studio/runtime').Path
+$env:XUAN_STUDIO_DB = Join-Path $env:XUAN_STUDIO_RUNTIME 'hub.db'
+$env:XUAN_STUDIO_MODE = 'live'
+$env:XUAN_OPS_RUNTIME = $env:XUAN_STUDIO_RUNTIME
+$env:XUAN_OPS_MODE = 'live'
+```
+
+第五页按平台汇总任务，第六页按作品汇总待办。后端只向工牌提供汇总数字。未配置或读取失败时显示未知，空工作库与读取失败分开处理。演示使用 `demo` 模式和独立演示库，不能指向正式数据。
+
+## 验证范围
+
+回归测试使用临时素材和数据库，验证登记、去重和工牌统计。实际账号登录、上传与发布依赖上游适配器和浏览器插件，尚未通过真实账号验收。上游 MIT 许可保留在子模块。
 
 ## 独立正式版本与数据目录
 

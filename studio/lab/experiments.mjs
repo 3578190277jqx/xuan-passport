@@ -14,7 +14,7 @@ function open(file){
  catch(e){db.close();throw e;}
 }
 function withDb(file,fn){const db=open(file);try{return fn(db)}finally{db.close()}}
-export function experimentRequest(file,dbfile,action,input,projectRoot){
+export function experimentRequest(file,dbfile,action,input,projectRoot,now=Date.now()){
  if(action==='list'){
   if(!fs.existsSync(file))return {cards:[]};
   return withDb(file,db=>({cards:db.prepare('SELECT card FROM experiment_cards ORDER BY created_at DESC,id').all().map(r=>{
@@ -22,11 +22,11 @@ export function experimentRequest(file,dbfile,action,input,projectRoot){
    return {...card,results:db.prepare('SELECT result FROM experiment_results WHERE card_id=? ORDER BY created_at DESC,id').all(card.id).map(v=>JSON.parse(v.result))};
   })}));
  }
- if(action==='evaluate')return evaluateExperiment(file,dbfile,projectRoot,input);
+ if(action==='evaluate')return evaluateExperiment(file,dbfile,projectRoot,input,now);
  if(action!=='capture')throw new WorkspaceError(404,'Unknown experiment action');
  const {before,after,days,platform,key}=input??{};
  if(!validId(before)||!validId(after)||before===after||!PLATFORMS.includes(platform)||![1,3,7].includes(days)||typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key))throw new WorkspaceError(400,'Invalid experiment evidence selection');
- const report=reviewExperiment(dbfile,before,after,days,'live'),p=report?.platforms.find(p=>p.platform===platform);
+ const report=reviewExperiment(dbfile,before,after,days,'live',now),p=report?.platforms.find(p=>p.platform===platform);
  if(!p||p.status!=='comparable')throw new WorkspaceError(400,'Comparable evidence required on this platform');
  if(p.experimentKey!==key)throw new WorkspaceError(409,'Comparison changed; refresh evidence before saving');
  const card={id:key,source:'live',beforeId:before,baselineId:after,platform,days,previous:p.before,baseline:p.after,observedDelta:p.deltaRatePoints,variable:p.nextExperiment.variable,metric:p.nextExperiment.metric,hypothesis:p.nextExperiment.hypothesis,controls:p.nextExperiment.controls,criterion:p.nextExperiment.criterion,caution:report.caution,createdAt:new Date().toISOString()};
@@ -52,7 +52,7 @@ export function assertExperimentSelection(file,brief,choices,draft){
 }
 
 
-function evaluateExperiment(file,dbfile,projectRoot,input){
+function evaluateExperiment(file,dbfile,projectRoot,input,now){
  const {id,candidateId}=input??{};
  if(typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id)||!validId(candidateId))throw new WorkspaceError(400,'Invalid evaluation selection');
  if(!fs.existsSync(file))throw new WorkspaceError(404,'Experiment not found');
@@ -62,7 +62,7 @@ function evaluateExperiment(file,dbfile,projectRoot,input){
  const linked=reviewedExperimentLink(projectRoot,dbfile,candidateId);
  if(!linked||linked.brief.experiment?.id!==id||linked.choices?.[card.platform]!==0)throw new WorkspaceError(400,'Candidate must be a reviewed work linked to this experiment using hook A');
  if(!linked.registered)return {status:'waiting',reason:'Candidate not registered'};
- const report=reviewExperiment(dbfile,card.baselineId,candidateId,card.days,'live'),p=report?.platforms.find(v=>v.platform===card.platform);
+ const report=reviewExperiment(dbfile,card.baselineId,candidateId,card.days,'live',now),p=report?.platforms.find(v=>v.platform===card.platform);
  if(!p||p.status!=='comparable')return {status:'waiting',reason:'No comparable actual publication and same-age sample yet'};
  if(JSON.stringify(p.before)!==JSON.stringify(card.baseline))return {status:'baseline_changed',reason:'Stored baseline evidence differs from current source; capture a new card instead'};
  const evidence={cardId:id,candidateId,platform:card.platform,days:card.days,style:linked.brief.experiment.style,reviewHash:linked.reviewHash,baseline:card.baseline,observed:p.after,deltaRatePoints:p.deltaRatePoints};

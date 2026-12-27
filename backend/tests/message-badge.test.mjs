@@ -15,8 +15,6 @@ test('fresh, missing and expired are distinguished',()=>{
  s.set('douyin','99+',now);
  assert.deepEqual(s.read('douyin',now+1),{badge:'99+',checkedAt:new Date(now).toISOString()});
  assert.equal(s.read('douyin',now+31*60000).badge,null);
- assert.equal(s.read('douyin',now+30*60000-1).badge,'99+');
- assert.equal(s.read('douyin',now+30*60000).badge,null);
  assert.equal(s.read('douyin',now-1).badge,null);
  s.set('douyin',null,now+2);
  assert.equal(s.read('douyin',now+2).badge,null);
@@ -28,4 +26,30 @@ test('XHS explicit message badge is distinct from notifications',()=>{
  assert.equal(parseXhsBadge(['9\n消息']),'9');
  assert.equal(parseXhsBadge(['消息','99+\n通知']),null);
  assert.equal(parseXhsBadge(['99+\n消息','1\n消息']),null);
+});
+
+test('expired badge can never reappear after wall clock rollback; only new observation restores it',()=>{
+ let mono=100;const s=createBadgeStore(()=>mono),start=1700000000000;
+ s.set('douyin','99+',start);mono+=31*60000;
+ assert.equal(s.read('douyin',start+31*60000).badge,null);
+ assert.equal(s.read('douyin',start+1000).badge,null);
+ s.set('douyin','0',start+1000);
+ assert.equal(s.read('douyin',start+1001).badge,'0');
+});
+test('monotonic elapsed time caps badge validity even if wall clock stops or is corrected',()=>{
+ let mono=10;const s=createBadgeStore(()=>mono),start=1700000000000;
+ s.set('xhs','8',start);
+ mono+=29*60000;assert.equal(s.read('xhs',start).badge,'8');
+ mono+=60000;assert.equal(s.read('xhs',start).badge,null);
+ s.set('xhs','9',NaN);assert.deepEqual(s.read('xhs',start),{badge:null,checkedAt:null});
+});
+
+test('badge has one full second left at the boundary and stays expired after a time correction',()=>{
+ const s=createBadgeStore(()=>0),now=1700000000000,expires=now+30*60000;
+ s.set('douyin','99+',now);
+ assert.equal(s.inspect('douyin',expires-1000).validForSeconds,1);
+ assert.equal(s.read('douyin',expires-1000).badge,'99+');
+ assert.equal(s.inspect('douyin',expires-1).state,'expired');
+ assert.equal(s.read('douyin',expires).badge,null);
+ assert.equal(s.read('douyin',now).badge,null);
 });

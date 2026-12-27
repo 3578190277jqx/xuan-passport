@@ -29,6 +29,8 @@ test('demo mode produces template draft, blocks export and local model, displays
 import fs from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
+import {DatabaseSync} from 'node:sqlite';
+import {spawnSync} from 'node:child_process';
 import {makeConfig} from '../../studio/policy.mjs';
 import {makeMedia} from './media-fixture.mjs';
 test('HTTP template → reviewed export → real upstream calendar registration, no external activity',async()=>{
@@ -42,9 +44,34 @@ test('HTTP template → reviewed export → real upstream calendar registration,
  try{
   const d=await (await call('/api/draft',{brief,mode:'template'})).json();
   const data={...d,choices:{douyin:0,xhs:1,bilibili:0},assets};
+  const invalid={...data,brief:{...d.brief,schedule:'2027-02-30T00:00:00Z'}};
+  assert.equal((await call('/api/draft',{brief:invalid.brief,mode:'template'})).status,400);
+  assert.equal((await call('/api/preview',invalid)).status,400);
+  assert.equal((await call('/api/workspace/save',{...invalid,expectedRevision:0})).status,400);
+  assert.equal(fs.existsSync(path.join(runtime,'lab-drafts.db')),false);
   const pv=await resJson(await call('/api/preview',data),200);
   assert.equal((await call('/api/export',{...data,hash:pv.hash,confirm:false})).status,400);
   assert.equal((await call('/api/export',{...data,hash:pv.hash,mediaHash:pv.media.hash,confirm:true})).status,201);
+  // Simulate interruption immediately after the receipt was written, before publish.json.
+  const receiptPath=path.join(dir,'xuan-review.json'),planPath=path.join(dir,'publish.json');
+  const originalReceipt=fs.readFileSync(receiptPath),originalPlan=fs.readFileSync(planPath);fs.unlinkSync(planPath);
+  assert.equal((await call('/api/register',{id:brief.id,hash:pv.hash,confirm:true})).status,400);
+  assert.equal(fs.existsSync(path.join(runtime,'hub.db')),false);
+  const altered=structuredClone(data);altered.draft.platforms.douyin.title='Different content';
+  const changed=await resJson(await call('/api/preview',altered),200);
+  assert.equal((await call('/api/export',{...altered,hash:changed.hash,mediaHash:changed.media.hash,confirm:true})).status,400);
+  assert.equal(fs.existsSync(planPath),false);assert.deepEqual(fs.readFileSync(receiptPath),originalReceipt);
+  const invalidReceipt=JSON.parse(originalReceipt);invalidReceipt.media.hash='0'.repeat(64);fs.writeFileSync(receiptPath,JSON.stringify(invalidReceipt));
+  const alteredReceipt=fs.readFileSync(receiptPath);assert.equal((await call('/api/export',{...data,hash:pv.hash,mediaHash:pv.media.hash,confirm:true})).status,400);
+  assert.equal(fs.existsSync(planPath),false);assert.deepEqual(fs.readFileSync(receiptPath),alteredReceipt);fs.writeFileSync(receiptPath,originalReceipt);
+  const cover=path.join(dir,assets.covers['16x9']),coverBytes=fs.readFileSync(cover);fs.appendFileSync(cover,Buffer.from('synthetic changed media'));
+  const newMedia=await resJson(await call('/api/preview',data),200);assert.equal(newMedia.media.ok,true);assert.notEqual(newMedia.media.hash,pv.media.hash);
+  assert.equal((await call('/api/export',{...data,hash:newMedia.hash,mediaHash:newMedia.media.hash,confirm:true})).status,400);
+  assert.equal(fs.existsSync(planPath),false);assert.deepEqual(fs.readFileSync(receiptPath),originalReceipt);fs.writeFileSync(cover,coverBytes);
+  assert.equal((await call('/api/export',{...data,hash:pv.hash,mediaHash:pv.media.hash,confirm:false})).status,400);
+  assert.equal((await call('/api/export',{...data,hash:pv.hash,mediaHash:pv.media.hash,confirm:true})).status,201);
+  assert.deepEqual(fs.readFileSync(receiptPath),originalReceipt);assert.deepEqual(fs.readFileSync(planPath),originalPlan);
+  assert.equal(fs.existsSync(path.join(runtime,'hub.db')),false);
   const missing=await resJson(await call('/api/workspace/distribution',{id:'nonexistent',hash:pv.hash}),200);
   assert.equal(missing.status,'not_exported');
   const pending=await resJson(await call('/api/workspace/distribution',{id:brief.id,hash:pv.hash}),200);
@@ -55,6 +82,20 @@ test('HTTP template → reviewed export → real upstream calendar registration,
    assert.equal((await call('/api/register',{id:brief.id,confirm:true,hash})).status,400,'registration must require exact reviewed hash');
    assert.equal((await resJson(await call('/api/workspace/distribution',{id:brief.id,hash:pv.hash}),200)).status,'exported');
   }
+  // Inject a second-platform write failure into the exact upstream SQLite schema.
+  const dbfile=path.join(runtime,'hub.db'),dbUrl=new URL('../../studio/maitian/src/db.mjs',import.meta.url).href;
+  const initialize=spawnSync(process.execPath,['--input-type=module','-e',`import {db} from ${JSON.stringify(dbUrl)};db.close();`],{env:{...process.env,MAITIAN_DB:dbfile},encoding:'utf8',windowsHide:true});assert.equal(initialize.status,0,initialize.stderr);
+  const fail=new DatabaseSync(dbfile);try{fail.exec("CREATE TRIGGER synthetic_register_failure BEFORE INSERT ON tasks WHEN NEW.platform='xhs' BEGIN SELECT RAISE(ABORT,'synthetic write failure'); END;")}finally{fail.close();}
+  assert.equal((await call('/api/register',{id:brief.id,confirm:true,hash:pv.hash})).status,400);
+  const rollback=new DatabaseSync(dbfile);try{
+   for(const table of ['episodes','snapshots','tasks','logs'])assert.equal(rollback.prepare('SELECT COUNT(*) n FROM '+table).get().n,0,'failed registration must roll back '+table);
+   rollback.exec('DROP TRIGGER synthetic_register_failure');
+  }finally{rollback.close();}
+  assert.equal((await resJson(await call('/api/workspace/distribution',{id:brief.id,hash:pv.hash}),200)).status,'exported');
+  // A pre-existing orphan task is not ours to repair or overwrite.
+  const orphan=new DatabaseSync(dbfile);try{orphan.prepare('INSERT INTO tasks(episode_id,platform,state) VALUES (?,?,?)').run(brief.id,'xhs','awaiting_user')}finally{orphan.close();}
+  assert.equal((await call('/api/register',{id:brief.id,confirm:true,hash:pv.hash})).status,400);
+  const retained=new DatabaseSync(dbfile);try{assert.equal(retained.prepare('SELECT state FROM tasks WHERE episode_id=?').get(brief.id).state,'awaiting_user');assert.equal(retained.prepare('SELECT COUNT(*) n FROM episodes').get().n,0);retained.prepare('DELETE FROM tasks WHERE episode_id=?').run(brief.id)}finally{retained.close();}
   const one=await resJson(await call('/api/register',{id:brief.id,confirm:true,hash:pv.hash}),200);
   const two=await resJson(await call('/api/register',{id:brief.id,confirm:true,hash:pv.hash}),200);
   assert.equal(one.duplicate,false);assert.equal(two.duplicate,true);

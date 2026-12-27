@@ -17,8 +17,8 @@ test('verified comparison becomes one persistent experiment, attached to a next 
  const task=db.prepare('INSERT INTO tasks VALUES (?,?,?,?)'),sample=db.prepare('INSERT INTO samples VALUES (?,?,?,?,?,?,?,?)');
  task.run('old','douyin','published','2026-01-01T00:00:00Z');task.run('recent','douyin','published','2026-01-05T00:00:00Z');
  sample.run('2026-01-02T00:00','old','douyin',1200,35,10,15,0);sample.run('2026-01-06T00:00','recent','douyin',1300,60,10,20,14);db.close();
- let server,root;
- async function start(demoOnly=false){server=http.createServer(createLabHandler({token,demoOnly,projectRoot:path.join(dir,'projects'),dbfile,workspaceFile,experimentFile}));await new Promise(r=>server.listen(0,'127.0.0.1',r));root='http://127.0.0.1:'+server.address().port;}
+ let server,root,now=Date.parse('2026-01-06T00:00:00Z');
+ async function start(demoOnly=false){server=http.createServer(createLabHandler({token,demoOnly,projectRoot:path.join(dir,'projects'),dbfile,workspaceFile,experimentFile,clock:()=>now}));await new Promise(r=>server.listen(0,'127.0.0.1',r));root='http://127.0.0.1:'+server.address().port;}
  async function stop(){await new Promise(r=>server.close(r));server=null;}
  async function call(route,body,code=200){const res=await fetch(root+route,{method:'POST',headers:{Origin:root,'Content-Type':'application/json','x-lab-token':token},body:JSON.stringify(body)});assert.equal(res.status,code);return res.json();}
  try{
@@ -29,6 +29,12 @@ test('verified comparison becomes one persistent experiment, attached to a next 
   const payload={before:'old',after:'recent',days:1,platform:'douyin',key:observed.experimentKey};
   await call('/api/experiments/capture',{...payload,key:'0'.repeat(64)},409);
   await call('/api/experiments/capture',{...payload,platform:'xhs'},400);
+  now=Date.parse('2026-01-05T23:59:59Z');
+  const early=await call('/api/compare',{mode:'live',before:'old',after:'recent',days:1});
+  assert.equal(early.platforms.find(p=>p.platform==='douyin').status,'insufficient');
+  await call('/api/experiments/capture',payload,400);
+  assert.equal(fs.existsSync(experimentFile),false);
+  now=Date.parse('2026-01-06T00:00:00Z');
   const one=await call('/api/experiments/capture',payload,201);
   const two=await call('/api/experiments/capture',payload);assert.equal(one.card.id,two.card.id);assert.equal(one.card.baseline.views,1300);
   await stop();await start();
@@ -70,7 +76,8 @@ test('linked next work only records evaluation after actual same-age publication
   t.run('old','douyin','published','2026-01-01T00:00:00Z');t.run('recent','douyin','published','2026-01-05T00:00:00Z');
   s.run('2026-01-02T00:00','old','douyin',1200,35,10,15,0);s.run('2026-01-06T00:00','recent','douyin',1300,60,10,20,14);
  }finally{db.close();}
- const server=http.createServer(createLabHandler({token,projectRoot:cfg.rootPath,dbfile,experimentFile,clock:()=>Date.parse('2026-01-10T01:00:00Z')}));await new Promise(r=>server.listen(0,'127.0.0.1',r));const root='http://127.0.0.1:'+server.address().port;
+ let now=Date.parse('2026-01-10T01:00:00Z');
+ const server=http.createServer(createLabHandler({token,projectRoot:cfg.rootPath,dbfile,experimentFile,clock:()=>now}));await new Promise(r=>server.listen(0,'127.0.0.1',r));const root='http://127.0.0.1:'+server.address().port;
  const call=async(route,body,code=200)=>{const res=await fetch(root+route,{method:'POST',headers:{Origin:root,'Content-Type':'application/json','x-lab-token':token},body:JSON.stringify(body)});assert.equal(res.status,code);return res.json()};
  try{
   const p=(await call('/api/compare',{mode:'live',before:'old',after:'recent',days:1})).platforms[0];
@@ -91,6 +98,10 @@ test('linked next work only records evaluation after actual same-age publication
    live.prepare("INSERT INTO samples(ts,episode_id,platform,views,likes,comments,favorites,shares) VALUES (?,?,?,?,?,?,?,?)").run('2026-01-10T00:00',linked.id,'douyin',1400,90,10,20,20);
   }finally{live.close()}
   board=await call('/api/operations/board',{days:7});assert.equal(board.rows.find(r=>r.id===linked.id).review.state,'due');assert.equal(board.rows.find(r=>r.id===linked.id).review.dueAt,'2026-01-10T00:00:00.000Z');
+  now=Date.parse('2026-01-09T23:59:59Z');
+  r=await call('/api/experiments/evaluate',{id:card.id,candidateId:linked.id});assert.equal(r.status,'waiting');
+  assert.equal((await call('/api/experiments/list',{})).cards[0].results.length,0);
+  now=Date.parse('2026-01-10T00:00:00Z');
   r=await call('/api/experiments/evaluate',{id:card.id,candidateId:linked.id},201);
   board=await call('/api/operations/board',{days:7});assert.equal(board.rows.find(r=>r.id===linked.id).review.state,'saved');
   assert.equal(r.result.deltaRatePoints,2);assert.equal(r.result.style,'direct');assert.equal(r.result.status,'observed');

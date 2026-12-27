@@ -53,24 +53,32 @@ $('register').addEventListener('click',async()=>{
  catch(e){if(epoch===reviewEpoch){status('exportstatus',e.message,true);$('register').disabled=!exportedId||!exportedHash}}
 });
 const n=v=>v===null||v===undefined?'—':Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2});
-function drawReport(r){
+let compareSeq=0;
+function drawReport(r,seq){
  const root=$('review');root.className='';root.replaceChildren();
  root.append(node('p',(r.source==='demo'?'模拟数据 / ':'正式库 / ')+'发布后第 '+r.days+' 天 · 同平台对照','note'));
+ root.append(node('p',r.beforeId+' / '+r.afterId,'note'));
  const table=node('table',undefined,'reviewtable'),head=node('thead'),tr=node('tr');for(const name of ['平台','上期播放','本期播放','互动率变化','下期建议'])tr.append(node('th',name));head.append(tr);table.append(head);
  const body=node('tbody'),experiment=node('div',undefined,'experiment');experiment.hidden=true;
  for(const p of r.platforms){
   const row=node('tr');row.append(node('td',names[p.platform]||p.platform),node('td',n(p.before?.views)),node('td',n(p.after?.views)));
   row.append(node('td',p.status==='comparable'?(p.deltaRatePoints>0?'+':'')+n(p.deltaRatePoints)+' pp':'待补数据',p.status==='insufficient'?'insufficient':p.deltaRatePoints>0?'positive':p.deltaRatePoints<0?'negative':'muted'));
   const cell=node('td',p.recommendation);
-  if(p.status==='comparable'){cell.append(node('div','采样：'+p.before.ageHours.toFixed(1)+'h / '+p.after.ageHours.toFixed(1)+'h','note'));const btn=node('button','生成下一期实验卡');btn.addEventListener('click',()=>{const e=p.nextExperiment;if(!e)return;experiment.hidden=false;experiment.replaceChildren(node('h3','下一期实验 / '+names[p.platform]),node('p',e.source==='demo'?'模拟假设（不可当成真实成绩）':'基于本期真实采样的探索性假设','note'),node('p',e.hypothesis),node('p','变量：'+e.variable+'；指标：'+e.metric+'；基准 '+e.baselineRate+'%（'+e.baselineViews+' 次播放）'),node('p','控制条件：'+e.controls),node('p','验收：'+e.criterion,'note'));if(r.source==='live'&&!demo){const save=node('button','保存到运营实验库');save.addEventListener('click',async()=>{save.disabled=true;try{const v=await api('/api/experiments/capture',{before:r.beforeId,after:r.afterId,days:r.days,platform:p.platform,key:p.experimentKey});await refreshExperiments(v.card.id);status('experimentStatus',v.created?'真实实验卡已保存。可以关联下一条内容。':'此证据已保存，没有重复建卡。');save.textContent='已保存';}catch(err){status('experimentStatus',err.message,true);save.disabled=false;}});experiment.append(save);}else experiment.append(node('p','模拟卡仅供演示，不进入真实实验库。','note'));});cell.append(btn)}
+  if(p.status==='comparable'){cell.append(node('div','采样：'+p.before.ageHours.toFixed(1)+'h / '+p.after.ageHours.toFixed(1)+'h','note'));const btn=node('button','生成下一期实验卡');btn.addEventListener('click',()=>{if(seq!==compareSeq)return;const e=p.nextExperiment;if(!e)return;experiment.hidden=false;experiment.replaceChildren(node('h3','下一期实验 / '+names[p.platform]),node('p',e.source==='demo'?'模拟假设（不可当成真实成绩）':'基于本期真实采样的探索性假设','note'),node('p',e.hypothesis),node('p','变量：'+e.variable+'；指标：'+e.metric+'；基准 '+e.baselineRate+'%（'+e.baselineViews+' 次播放）'),node('p','控制条件：'+e.controls),node('p','验收：'+e.criterion,'note'));if(r.source==='live'&&!demo){const save=node('button','保存到运营实验库');save.addEventListener('click',async()=>{if(seq!==compareSeq||save.disabled)return;save.disabled=true;try{const v=await api('/api/experiments/capture',{before:r.beforeId,after:r.afterId,days:r.days,platform:p.platform,key:p.experimentKey});if(seq!==compareSeq)return;await refreshExperiments(v.card.id);if(seq!==compareSeq)return;status('experimentStatus',v.created?'真实实验卡已保存。可以关联下一条内容。':'此证据已保存，没有重复建卡。');save.textContent='已保存';}catch(err){if(seq===compareSeq){status('experimentStatus',err.message,true);save.disabled=false;}}});experiment.append(save);}else experiment.append(node('p','模拟卡仅供演示，不进入真实实验库。','note'));});cell.append(btn)}
   row.append(cell);body.append(row)
  }
  table.append(body);root.append(table,node('p',r.caution,'note'),experiment)
 }
+function invalidateComparison(){
+ compareSeq++;const root=$('review');root.className='empty';root.textContent='条件已更改，请重新复盘。';
+ $('demoReview').disabled=false;$('liveReview').disabled=demo;
+}
+for(const key of ['before','after','days'])for(const event of ['input','change'])$(key).addEventListener(event,invalidateComparison);
 async function compare(mode){
+ const seq=++compareSeq;
  $('demoReview').disabled=true;$('liveReview').disabled=true;const root=$('review');root.className='empty';root.textContent='正在计算…';
- try{drawReport(await api('/api/compare',{mode,before:$('before').value,after:$('after').value,days:Number($('days').value)}))}
- catch(e){root.textContent=e.message}finally{$('demoReview').disabled=false;$('liveReview').disabled=demo}
+ try{const r=await api('/api/compare',{mode,before:$('before').value,after:$('after').value,days:Number($('days').value)});if(seq===compareSeq)drawReport(r,seq)}
+ catch(e){if(seq===compareSeq)root.textContent=e.message}finally{if(seq===compareSeq){$('demoReview').disabled=false;$('liveReview').disabled=demo}}
 }
 $('demoReview').addEventListener('click',()=>compare('demo'));$('liveReview').addEventListener('click',()=>compare('live'));
 // Durable workspace: never persist approval flags; loading always requires a new review.
@@ -83,6 +91,7 @@ function syncLibrary(){
  $('saveDraft').disabled=demo||libraryBusy||!draft||archivedCurrent||$('generate').disabled;
  $('archiveDraft').disabled=demo||libraryBusy||!activeHeads.some(p=>p.id===$('savedProject').value)||$('generate').disabled;
  $('archivedProject').disabled=demo||libraryBusy;
+ $('savedProject').disabled=demo||libraryBusy;$('savedVersion').disabled=demo||libraryBusy;
  $('unarchiveDraft').disabled=demo||libraryBusy||!archiveHeads.some(p=>p.id===$('archivedProject').value)||$('generate').disabled;
  $('loadProject').disabled=demo||libraryBusy||!$('savedProject').value||$('generate').disabled;
  $('loadVersion').disabled=demo||libraryBusy||!$('savedVersion').value||$('savedProject').value!==loadedProject||$('generate').disabled;
@@ -112,7 +121,7 @@ async function refreshProjects(){
 function restoreForm(r){
  const b=r.brief;
  for(const k of ['id','topic','audience','goal'])$(k).value=b[k];
- clearAssetCatalog();
+ $('assetFolder').value='';clearAssetCatalog();
  $('facts').value=b.facts.join('\n');
  $('schedule').value=new Date(Date.parse(b.schedule)+8*3600000).toISOString().slice(0,16);
  $('video').value=r.assets.video;$('cover3').value=r.assets.covers['3x4'];$('cover4').value=r.assets.covers['4x3'];$('cover16').value=r.assets.covers['16x9'];
@@ -143,16 +152,19 @@ async function reconcileDistribution(r){
   }
  }catch(e){if(epoch===reviewEpoch)status('exportstatus','无法核对已导出的计划：'+e.message,true)}
 }
-async function loadRevision(id,revision){
+async function loadRevision(id,revision,refresh=false){
+ if(demo||libraryBusy||$('generate').disabled)return false;
  if(draft&&libSnapshot()!==savedSnapshot&&!window.confirm('当前草稿有未保存的修改。确定载入其他版本？'))return;
  clearRevisionDiff();libraryBusy=true;syncLibrary();
  const snapshot=libSnapshot(),form=JSON.stringify(currentBrief());
  try{
+  if(refresh)await refreshProjects();
   const r=await api('/api/workspace/load',{id,...(revision===undefined?{}:{revision})});
   if(snapshot!==libSnapshot()||form!==JSON.stringify(currentBrief()))throw new Error('当前编辑已改变，请重新载入。');
   restoreForm(r);await reconcileDistribution(r);
   libraryStatus('已载入 v'+r.revision+'，需要重新审核。旧版本可以另存为新版本。');
- }catch(e){libraryStatus(e.message,true)}finally{libraryBusy=false;syncLibrary()}
+  return true;
+ }catch(e){libraryStatus(e.message,true);return false}finally{libraryBusy=false;syncLibrary()}
 }
 let diffRequest=0;
 function clearRevisionDiff(){diffRequest++;$('revisionDiff').replaceChildren()}
@@ -621,7 +633,7 @@ function drawOperations(){
  const calendar=$('opsCalendar');calendar.replaceChildren();
  for(const day of b.calendar){
   const btn=node('button',undefined,'ops-day');btn.type='button';btn.classList.toggle('selected',day.day===opsDay);btn.setAttribute('aria-pressed',String(day.day===opsDay));btn.append(node('span',day.day.slice(5)),node('strong',String(day.count)),node('span',day.day===b.today?'今天':'作品'));
-  btn.addEventListener('click',()=>{opsDay=opsDay===day.day?null:day.day;drawOperations()});calendar.append(btn);
+  btn.addEventListener('click',()=>{if(operations!==b)return;opsDay=opsDay===day.day?null:day.day;drawOperations()});calendar.append(btn);
  }
  $('opsClearDay').disabled=!opsDay;
  const f=$('opsFilter').value;
@@ -641,7 +653,7 @@ function drawOperations(){
   if(r.tasks.length){const task=node('div',undefined,'ops-tags');for(const t of r.tasks)task.append(node('span',(names[t.platform]||t.platform)+' · '+(taskLabels[t.state]||'未知'),'chip'));el.append(task)}
   if(r.stage==='registered'){
    const p=r.manualReceiptProgress;
-   el.append(node('p',p?'人工链接（本人报告，未核验）：'+p.recorded.length+'/'+(p.recorded.length+p.missing.length)+(p.missing.length?' · 待报告 '+p.missing.map(x=>names[x]||x).join(' / '):' · 全部已报告'):'人工链接记录暂不可用','note'));
+   el.append(node('p',p?'人工链接（本人报告，未核验）：'+p.recorded.length+'/'+(p.recorded.length+p.missing.length)+(p.missing.length?' · 待报告 '+p.missing.map(x=>names[x]||x).join(' / '):p.recorded.length?' · 全部已报告':' · 无需报告'):'人工链接记录暂不可用','note'));
   }
   if(r.manualReviews===null&&r.stage==='registered')el.append(node('p','人工复盘状态暂不可用','note'));
   for(const m of r.manualReviews??[]){
@@ -652,7 +664,7 @@ function drawOperations(){
     const actions=node('div',undefined,'ops-tags');
     for(const [field,label] of [['manualBefore','作为基准'],['manualAfter','作为对照']]){
      const button=node('button','D'+w.days+' '+label,'manual-compare-select');button.type='button';
-     button.addEventListener('click',()=>selectManualComparison(r.id,m.platform,w.days,field));actions.append(button);
+     button.addEventListener('click',()=>{if(operations===b)selectManualComparison(r.id,m.platform,w.days,field)});actions.append(button);
     }
     lane.append(actions);
    }
@@ -661,21 +673,29 @@ function drawOperations(){
   if(r.review)el.append(node('p','实验复盘：'+(opsReview[r.review.state]||'待核')+(r.review.dueAt?' · '+new Date(r.review.dueAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}):''),'note'));
   if(b.source==='live'&&!demo){
    const actions=node('div',undefined,'ops-tags');
-   if(r.revision){const open=node('button','打开最新草稿');open.addEventListener('click',async()=>{await refreshProjects();$('savedProject').value=r.id;await loadRevision(r.id);$('library-title').scrollIntoView({behavior:'smooth'})});actions.append(open);}
-   if(r.experimentId){const review=node('button','跳到实验复盘');review.addEventListener('click',async()=>{await refreshExperiments(r.experimentId);$('experimentCandidate').value=r.id;syncExperiment();$('experimentLibrary').scrollIntoView({behavior:'smooth'})});actions.append(review)}
+   if(r.revision){const open=node('button','打开最新草稿');open.addEventListener('click',async()=>{if(operations!==b)return;if(await loadRevision(r.id,undefined,true))$('library-title').scrollIntoView({behavior:'smooth'})});actions.append(open);}
+   if(r.experimentId){const review=node('button','跳到实验复盘');review.addEventListener('click',async()=>{if(operations!==b)return;await refreshExperiments(r.experimentId);if(operations!==b)return;$('experimentCandidate').value=r.id;syncExperiment();$('experimentLibrary').scrollIntoView({behavior:'smooth'})});actions.append(review)}
    el.append(actions);
   }
   root.append(el);
  }
 }
+function clearOperations(message){
+ operations=null;
+ $('opsSource').textContent=message;
+ $('opsSummary').replaceChildren();$('opsCalendar').replaceChildren();
+ $('opsRows').textContent=message;$('opsFilterNote').textContent='';$('opsClearDay').disabled=true;
+}
+const canExportOperations=()=>!opsExportBusy&&!$('opsRefresh').disabled&&Boolean(operations)&&operations.source===opsMode&&operations.days===Number($('opsDays').value)&&!operations.unavailableSources?.length;
 async function refreshOperations(mode=opsMode){
  const seq=++opsSeq;opsMode=demo?'demo':mode;$('opsRefresh').disabled=true;$('opsDownload').disabled=true;
+ clearOperations('正在读取新快照…');status('opsStatus','');status('opsExportStatus','');
  try{
   const b=await api('/api/operations/board',{days:Number($('opsDays').value),mode:opsMode});
   if(seq!==opsSeq)return;operations=b;
   if(opsDay&&!b.calendar.some(d=>d.day===opsDay))opsDay=null;
   drawOperations();status('opsStatus',(b.source==='demo'?'模拟示例。':'只读快照，不发送任何内容。')+(b.unavailableSources?.length?' 部分数据源无法读取：'+b.unavailableSources.join(' / '):''),Boolean(b.unavailableSources?.length));
- }catch(e){if(seq===opsSeq)status('opsStatus','状态获取失败：'+e.message,true)}finally{if(seq===opsSeq){$('opsRefresh').disabled=false;$('opsDownload').disabled=opsExportBusy||!operations||operations.source!==opsMode||operations.days!==Number($('opsDays').value)||Boolean(operations.unavailableSources?.length)}}
+ }catch(e){if(seq===opsSeq){clearOperations('状态未知，请刷新');status('opsStatus','状态获取失败：'+e.message,true)}}finally{if(seq===opsSeq){$('opsRefresh').disabled=false;$('opsDownload').disabled=!canExportOperations()}}
 }
 $('opsDays').addEventListener('change',()=>{opsDay=null;refreshOperations()});
 $('opsFilter').addEventListener('change',()=>{if($('opsFilter').value.startsWith('manual-'))opsDay=null;drawOperations()});
@@ -685,7 +705,7 @@ $('opsDemo').addEventListener('click',()=>{opsDay=null;refreshOperations('demo')
 $('opsExportScope').addEventListener('change',()=>{opsExportEpoch++;status('opsExportStatus','')});
 $('opsDownload').addEventListener('click',async()=>{
  const seq=opsSeq,days=Number($('opsDays').value),mode=opsMode,scope=$('opsExportScope').value||'calendar',epoch=opsExportEpoch;
- if(opsExportBusy)return;opsExportBusy=true;$('opsDownload').disabled=true;
+ if(!canExportOperations())return;opsExportBusy=true;$('opsDownload').disabled=true;
  try{
   const data=await api('/api/operations/export',{days,mode,scope});
   if(seq!==opsSeq||epoch!==opsExportEpoch)return;
@@ -693,13 +713,13 @@ $('opsDownload').addEventListener('click',async()=>{
   link.href=url;link.download=data.filename;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
   status('opsExportStatus','已下载 '+data.count+' 条'+(data.source==='demo'?'模拟':'本地')+(scope==='actions'?'待办事项（每项一行）':'计划')+'，不代表已发布。');
  }catch(e){if(seq===opsSeq&&epoch===opsExportEpoch)status('opsExportStatus',e.message,true)}
- finally{opsExportBusy=false;if(!$('opsRefresh').disabled)$('opsDownload').disabled=!operations||operations.source!==opsMode||operations.days!==Number($('opsDays').value)||Boolean(operations.unavailableSources?.length)}
+ finally{opsExportBusy=false;$('opsDownload').disabled=!canExportOperations()}
 });
 refreshOperations();
 // Asset candidates are not approved media; selecting one invalidates an existing review.
 let assetSeq=0,assetProject=null;
 function clearAssetCatalog(){
- assetSeq++;assetProject=null;$('assetResults').replaceChildren();$('assetScan').disabled=demo;
+ assetSeq++;assetProject=null;$('assetResults').replaceChildren();$('assetScan').disabled=demo;$('assetFolder').disabled=demo;
  status('assetStatus',demo?'演示模式不读取本地素材。':'点击查找后选择当前作品素材。');
 }
 function assignAsset(expectedId,field,name){
@@ -708,11 +728,31 @@ function assignAsset(expectedId,field,name){
  status('assetStatus','已选择 '+name+'；请重新预检及审核。');
 }
 $('assetScan').addEventListener('click',async()=>{
- const id=$('id').value,seq=++assetSeq;assetProject=null;$('assetResults').replaceChildren();$('assetScan').disabled=true;status('assetStatus','正在检查当前作品目录…');
+ const id=$('id').value,folder=$('assetFolder').value,seq=++assetSeq;assetProject=null;$('assetResults').replaceChildren();$('assetScan').disabled=true;status('assetStatus','正在检查当前作品目录…');
  try{
-  const result=await api('/api/assets/list',{id});if(seq!==assetSeq||$('id').value!==id)return;
+  const result=await api('/api/assets/list',{id,folder});if(seq!==assetSeq||$('id').value!==id||$('assetFolder').value!==folder)return;
   assetProject=id;
-  if(result.state!=='ready'){status('assetStatus',result.state==='missing_project'?'作品目录不存在或不可用。请先把素材放入该作品目录。':'无法读取目录。',true);return;}
+  if(result.state==='missing_project'){
+   status('assetStatus','\u5f53\u524d\u4f5c\u54c1\u76ee\u5f55\u5c1a\u672a\u51c6\u5907\u6216\u4e0d\u53ef\u7528\u3002',true);
+   if(!demo){
+    const button=node('button','\u51c6\u5907\u4f5c\u54c1\u7d20\u6750\u76ee\u5f55','asset-prepare');button.type='button';
+    button.addEventListener('click',async()=>{
+     if(button.disabled||seq!==assetSeq||assetProject!==id||$('id').value!==id)return;
+     if(!window.confirm('\u786e\u8ba4\u51c6\u5907\u672c\u5730\u76ee\u5f55 projects/'+id+'\uff1f\u4e0d\u4e0a\u4f20\u3001\u8986\u76d6\u6216\u642c\u79fb\u6587\u4ef6\u3002'))return;
+     button.disabled=true;$('assetScan').disabled=true;
+     try{
+      const prepared=await api('/api/assets/prepare',{id,confirm:true});
+      if(seq!==assetSeq||$('id').value!==id)return;
+      if(prepared.id!==id||prepared.location!=='projects/'+id)throw new Error('Unexpected directory response');
+      $('assetResults').replaceChildren();status('assetStatus',(prepared.created?'\u5df2\u521b\u5efa ':'\u76ee\u5f55\u5df2\u5b58\u5728 ')+prepared.location+'\uff0c\u8bf7\u5c06\u7d20\u6750\u653e\u5165\u540e\u91cd\u65b0\u67e5\u627e\u3002');
+     }catch(e){if(seq===assetSeq){status('assetStatus',e.message,true);button.disabled=false;}}
+     finally{if(seq===assetSeq)$('assetScan').disabled=demo;}
+    });$('assetResults').append(button);
+   }
+   return;
+  }
+  if(result.state==='missing_folder'){status('assetStatus','\u5b50\u76ee\u5f55\u4e0d\u5b58\u5728\u6216\u4e0d\u53ef\u7528\uff0c\u8bf7\u6838\u5bf9\u5f53\u524d\u4f5c\u54c1\u4e2d\u7684\u8def\u5f84\u3002',true);return;}
+  if(result.state!=='ready'){status('assetStatus','\u65e0\u6cd5\u8bfb\u53d6\u76ee\u5f55\u3002',true);return;}
   if(!result.files.length){status('assetStatus','尚无符合命名和大小要求的候选素材；没有上传任何文件。');return;}
   status('assetStatus',result.files.length+' 个素材候选'+(result.truncated?'（仅显示有限结果，可手动输入文件名）':'')+'，待正式预检。');
   for(const f of result.files){
@@ -727,7 +767,8 @@ $('assetScan').addEventListener('click',async()=>{
   }
  }catch(e){if(seq===assetSeq)status('assetStatus',e.message,true)}finally{if(seq===assetSeq)$('assetScan').disabled=demo}
 });
-$('id').addEventListener('input',clearAssetCatalog);
+$('id').addEventListener('input',()=>{$('assetFolder').value='';clearAssetCatalog()});
+$('assetFolder').addEventListener('input',clearAssetCatalog);
 clearAssetCatalog();
 
 let manualCompareSeq=0,manualReportReady=false,manualExportBusy=false;
@@ -762,7 +803,7 @@ function drawManualComparison(r){const out=$('manualComparison');
    const o=side.observation;
    out.append(node('p',side.id+' · '+(o?'实际 '+o.ageHours.toFixed(1)+' 小时 · 播放 '+o.metrics.views+' · 互动率 '+(o.interactionRate===null?'未知':o.interactionRate+'%'):({missing_link:'未记录链接',uninitialized:'未录入发布时间',waiting:'等待窗口',open:'窗口开放，未记录',missed:'已错过窗口'}[side.state]||'暂无数据'))));
   }
-  out.append(node('p',r.comparable?'播放差值 '+r.delta.views+' · 互动率差值 '+(r.delta.interactionRatePoints===null?'未知':r.delta.interactionRatePoints+' pp')+'。仅描述差异，不代表因果。':r.reason==='same_post'?'两个作品指向同一帖子，不比较。':'缺少同龄记录，不计算差值。'));
+  out.append(node('p',r.comparable?'播放差值 '+r.delta.views+' · 互动率差值 '+(r.delta.interactionRatePoints===null?'未知':r.delta.interactionRatePoints+' pp')+'。仅描述差异，不代表因果。':r.reason==='age_mismatch'?'两条观察记录距发布的时长相差超过 3 小时，暂不计算差值。':r.reason==='same_post'?'两个作品指向同一帖子，不比较。':'缺少同龄记录，不计算差值。'));
 }
 
 $('manualCompareExport').addEventListener('click',async()=>{

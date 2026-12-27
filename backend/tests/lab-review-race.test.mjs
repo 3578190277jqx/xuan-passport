@@ -6,22 +6,24 @@ import vm from 'node:vm';
 // Exercise the browser's actual review handlers with controllable network timing.
 // A minimal DOM substitutes only the event and button APIs used by these handlers.
 const script=fs.readFileSync(new URL('../../studio/lab/app.js',import.meta.url),'utf8');
-function setup(){
+function setup({deferOps=false}={}){
  const elements=new Map(),pending=[],downloads=[],blobs=new Map(),calls=[];
  class Element {
   constructor(){this.value='';this.files=[];this.disabled=false;this.checked=false;this._textContent='';this.listeners={};this.children=[];this.isConnected=true;this.classList={toggle(){}};}
   set textContent(v){this._textContent=v;this.children=[];} get textContent(){return this._textContent;}
   addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}
   fire(type){return Promise.all((this.listeners[type]??[]).map(fn=>fn({target:this})))}
+  dispatchEvent(event){this.fire(event.type);return true;}
   replaceChildren(...children){this.children=children;} append(...children){this.children.push(...children);} setAttribute(){} scrollIntoView(){} checkValidity(){return true} remove(){} click(){if(this.download)downloads.push({filename:this.download,blob:blobs.get(this.href)})}
  }
  const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id)};
- const ctx=vm.createContext({document:{getElementById:el,querySelector:s=>s.startsWith('meta')?{content:s.includes('demo')?'false':'synthetic'}:el('main'),createElement:()=>new Element(),body:new Element()},Blob,URL:{createObjectURL:b=>{const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:u=>blobs.delete(u)},setTimeout:fn=>fn(),register:el('register'),queueMicrotask,MutationObserver:class{observe(){}},Option:class{},fetch:async(route,init)=>{
+ const ctx=vm.createContext({document:{getElementById:el,querySelector:s=>s.startsWith('meta')?{content:s.includes('demo')?'false':'synthetic'}:el('main'),createElement:()=>new Element(),body:new Element()},Blob,URL:{createObjectURL:b=>{const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:u=>blobs.delete(u)},setTimeout:fn=>fn(),register:el('register'),queueMicrotask,Event:class{constructor(type){this.type=type}},window:{confirm:()=>true},MutationObserver:class{observe(){}},Option:class{},fetch:async(route,init)=>{
   const body=JSON.parse(init.body);calls.push(route);
-  if(['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/workspace/metrics','/api/operations/export','/api/workspace/save','/api/workspace/load'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true,status=ok?200:500)=>resolve({ok,status,json:async()=>data})}));
-  const data=route==='/api/experiments/list'?{cards:[]}:route==='/api/workspace/list'?{projects:[]}:{source:'live',summary:{},calendar:[],rows:[]};
+  if((deferOps&&route==='/api/operations/board')||['/api/preview','/api/export','/api/register','/api/workspace/distribution','/api/workspace/receipt','/api/workspace/metrics-list','/api/workspace/manual-compare','/api/workspace/publication-time','/api/workspace/metrics','/api/operations/export','/api/workspace/save','/api/workspace/load','/api/compare','/api/experiments/capture','/api/assets/list','/api/assets/prepare'].includes(route))return new Promise(resolve=>pending.push({route,body,resolve:(data,ok=true,status=ok?200:500)=>resolve({ok,status,json:async()=>data})}));
+  const data=route==='/api/experiments/list'?{cards:[]}:route==='/api/workspace/list'?{projects:[]}:{source:'live',days:body.days,unavailableSources:[],summary:{},calendar:[],rows:[]};
   return {ok:true,json:async()=>data};
  }});
+ el('opsDays').value='7';el('opsFilter').value='all';
  vm.runInContext(script,ctx);
  // The already-generated draft is synthetic; no real account or file is accessed.
  vm.runInContext("brief={id:'synthetic',facts:[]};draft={platforms:{}};drawMedia=()=>{};",ctx);
@@ -247,4 +249,159 @@ test('publication time correction is explicit, stale-safe, and unavailable after
  req.resolve({created:false,corrected:true,publishedAt:'2026-12-20T03:00:00.000Z'});await new Promise(setImmediate);
  h.request('/api/workspace/metrics-list').resolve({currentRevision:1,entries:[],priorCount:0,total:1,milestones:{source:'user_reported',publishedAt:'2026-12-20T03:00:00.000Z',windows:[]}});await saving;
  assert.equal(pub.readOnly,true);assert.equal(pub.value,'2026-12-20T11:00');assert.equal(edit.hidden,true);assert.equal(check.checked,false);
+});
+
+
+const comparisonFixture=(beforeId,afterId,days,marker)=>({source:'live',beforeId,afterId,days,caution:marker,platforms:[{platform:'douyin',status:'comparable',before:{views:10,ageHours:24},after:{views:20,ageHours:24},deltaRatePoints:1,recommendation:'synthetic',experimentKey:'test-key',nextExperiment:{source:'live',hypothesis:'synthetic',variable:'hook',metric:'rate',baselineRate:2,baselineViews:20,controls:'same platform',criterion:'synthetic'}}]});
+const descendants=e=>[e,...e.children.flatMap(descendants)];
+test('changing comparison input invalidates an in-flight review, even if the original input is restored',async()=>{
+ const h=setup(),before=h.el('before'),after=h.el('after'),days=h.el('days');
+ before.value='a';after.value='b';days.value='1';
+ const old=h.el('liveReview').fire('click'),oldRequest=h.request('/api/compare');
+ assert.equal(oldRequest.body.days,1);
+ after.value='c';await after.fire('input');
+ after.value='b';await after.fire('input');
+ assert.equal(h.el('liveReview').disabled,false);
+ days.value='3';await days.fire('change');
+ const current=h.el('liveReview').fire('click'),currentRequest=h.request('/api/compare');
+ assert.equal(currentRequest.body.days,3);
+ currentRequest.resolve(comparisonFixture('a','b',3,'current evidence'));await current;
+ oldRequest.resolve(comparisonFixture('a','b',1,'obsolete evidence'));await old;
+ const texts=descendants(h.el('review')).map(e=>e.textContent);
+ assert.ok(texts.includes('current evidence'));assert.ok(!texts.includes('obsolete evidence'));
+ assert.ok(texts.some(t=>t.includes('a')&&t.includes('b')));
+ assert.equal(h.el('liveReview').disabled,false);
+});
+test('editing a completed comparison removes its experiment action and invalidates a queued stale click',async()=>{
+ const h=setup();h.el('before').value='a';h.el('after').value='b';h.el('days').value='1';
+ const compare=h.el('liveReview').fire('click');h.request('/api/compare').resolve(comparisonFixture('a','b',1,'prior evidence'));await compare;
+ const card=descendants(h.el('review')).find(e=>e.listeners.click);assert.ok(card);await card.fire('click');
+ const save=descendants(h.el('review')).filter(e=>e.listeners.click).at(-1);assert.ok(save&&save!==card);
+ h.el('after').value='new';await h.el('after').fire('input');
+ assert.ok(!descendants(h.el('review')).includes(save));
+ await save.fire('click');
+ assert.ok(!h.calls.includes('/api/experiments/capture'));
+});
+test('late failure from an older comparison cannot replace a current rendered report',async()=>{
+ const h=setup();h.el('before').value='a';h.el('after').value='b';h.el('days').value='1';
+ const old=h.el('liveReview').fire('click'),req=h.request('/api/compare');
+ h.el('after').value='new';await h.el('after').fire('input');
+ const current=h.el('liveReview').fire('click');h.request('/api/compare').resolve(comparisonFixture('a','new',1,'new evidence'));await current;
+ req.resolve({error:'old failure'},false);await old;
+ assert.ok(descendants(h.el('review')).some(e=>e.textContent==='new evidence'));
+ assert.notEqual(h.el('review').textContent,'old failure');
+});
+
+
+test('current comparison captures only its displayed evidence and ignores repeated save clicks',async()=>{
+ const h=setup();h.el('before').value='current-a';h.el('after').value='current-b';h.el('days').value='3';
+ const compare=h.el('liveReview').fire('click');h.request('/api/compare').resolve(comparisonFixture('current-a','current-b',3,'current evidence'));await compare;
+ await descendants(h.el('review')).find(e=>e.listeners.click).fire('click');
+ const save=descendants(h.el('review')).filter(e=>e.listeners.click).at(-1);
+ const saving=save.fire('click'),req=h.request('/api/experiments/capture');assert.equal(save.disabled,true);
+ assert.deepEqual(req.body,{before:'current-a',after:'current-b',days:3,platform:'douyin',key:'test-key'});
+ const duplicate=save.fire('click');
+ assert.equal(h.calls.filter(r=>r==='/api/experiments/capture').length,1);
+ await duplicate;
+ req.resolve({card:{id:'synthetic-card'},created:true});await saving;
+ assert.equal(save.disabled,true);
+ assert.ok(h.calls.includes('/api/experiments/list'));
+});
+
+
+const boardFixture=(topic='known item',days=7,source='live',unavailableSources=[])=>({source,days,unavailableSources,today:'2027-01-01',summary:{total:1,drafts:0,exported:0,attention:0,platformAttention:0,reviewDue:0,manualReceiptRecorded:1,manualReceiptMissing:0,manualReviewOpen:0,manualReviewMissed:0,manualReviewUninitialized:0},calendar:[{day:'2027-01-01',count:1}],rows:[{id:'synthetic-work',topic,revision:1,stage:'registered',schedule:'2027-01-01T00:00:00Z',day:'2027-01-01',media:{state:'unchecked'},flags:[],tasks:[{platform:'douyin',state:'planned'}],manualReceiptProgress:{recorded:['douyin'],missing:[]},manualReviews:[{platform:'douyin',publishedAt:'2026-12-31T00:00:00Z',windows:[{days:1,state:'recorded',windowEnd:'2027-01-01T03:00:00Z'}]}]}]});
+test('failed operations refresh removes prior snapshot and blocks its export and stale selection',async()=>{
+ const h=setup({deferOps:true});
+ h.request('/api/operations/board').resolve(boardFixture());await new Promise(setImmediate);
+ assert.equal(h.el('opsDownload').disabled,false);
+ const oldAction=descendants(h.el('opsRows')).find(e=>e.className==='manual-compare-select');assert.ok(oldAction);
+ await h.el('opsRefresh').fire('click');const req=h.request('/api/operations/board');
+ assert.equal(h.el('opsDownload').disabled,true);
+ assert.ok(!descendants(h.el('opsRows')).includes(oldAction));
+ await oldAction.fire('click');
+ assert.equal(h.el('manualBefore').value,'');
+ req.resolve({error:'simulated network failure'},false);await new Promise(setImmediate);
+ assert.equal(h.el('opsDownload').disabled,true);
+ assert.ok(!descendants(h.el('opsRows')).some(e=>e.textContent==='known item'));
+ assert.equal(h.el('opsSummary').children.length,0);
+ const count=h.calls.filter(r=>r==='/api/operations/export').length;
+ const click=h.el('opsDownload').fire('click');await new Promise(setImmediate);
+ assert.equal(h.calls.filter(r=>r==='/api/operations/export').length,count);await click;
+ // Recovery must require a fresh snapshot, not a stale cache.
+ await h.el('opsRefresh').fire('click');h.request('/api/operations/board').resolve(boardFixture('fresh item'));await new Promise(setImmediate);
+ assert.equal(h.el('opsDownload').disabled,false);
+ assert.ok(descendants(h.el('opsRows')).some(e=>e.textContent==='fresh item'));
+});
+test('a late failed refresh cannot clear a newer complete snapshot and partial snapshots cannot export',async()=>{
+ const h=setup({deferOps:true}),old=h.request('/api/operations/board');
+ h.el('opsDays').value='14';await h.el('opsDays').fire('change');
+ h.request('/api/operations/board').resolve(boardFixture('fresh',14));await new Promise(setImmediate);
+ old.resolve({error:'obsolete failure'},false);await new Promise(setImmediate);
+ assert.equal(h.el('opsDownload').disabled,false);
+ assert.ok(descendants(h.el('opsRows')).some(e=>e.textContent==='fresh'));
+ await h.el('opsRefresh').fire('click');h.request('/api/operations/board').resolve(boardFixture('partial',14,'live',['drafts']));await new Promise(setImmediate);
+ assert.equal(h.el('opsDownload').disabled,true);
+ assert.ok(descendants(h.el('opsRows')).some(e=>e.textContent==='partial'));
+ const count=h.calls.filter(r=>r==='/api/operations/export').length;
+ const click=h.el('opsDownload').fire('click');await new Promise(setImmediate);
+ assert.equal(h.calls.filter(r=>r==='/api/operations/export').length,count);await click;
+});
+
+
+test('manual comparison explains mismatched observation age instead of displaying a difference',()=>{
+ const h=setup(),row=(id,ageHours,views)=>({id,state:'recorded',observation:{ageHours,metrics:{views},interactionRate:null}});
+ const report={platform:'douyin',days:3,before:row('a',66,1200),after:row('b',78,1900),comparable:false,reason:'age_mismatch',delta:null};
+ vm.runInContext('drawManualComparison('+JSON.stringify(report)+')',h.ctx);
+ const texts=descendants(h.el('manualComparison')).map(e=>e.textContent);
+ assert.ok(texts.some(v=>v.includes('3 '+String.fromCodePoint(0x5c0f,0x65f6))));
+ assert.ok(!texts.some(v=>v.includes(String.fromCodePoint(0x64ad,0x653e,0x5dee,0x503c))));
+});
+
+test('operations draft shortcut cannot race a save, and resumes after the library is idle',async()=>{
+ const h=setup();await new Promise(setImmediate);
+ const board={source:'live',summary:{},calendar:[],rows:[{id:'another',topic:'Other draft',revision:1,stage:'draft',media:{state:'missing'},flags:['draft'],tasks:[]}]};
+ h.el('opsFilter').value='all';vm.runInContext('operations='+JSON.stringify(board)+';drawOperations()',h.ctx);
+ const flatten=e=>[e,...e.children.flatMap(flatten)],open=flatten(h.el('opsRows')).find(e=>e.textContent==='\u6253\u5f00\u6700\u65b0\u8349\u7a3f');assert.ok(open);
+ const saving=h.el('saveDraft').fire('click'),save=h.request('/api/workspace/save');
+ const before=h.calls.filter(r=>r==='/api/workspace/load').length;
+ const blocked=open.fire('click');await new Promise(setImmediate);
+ assert.equal(h.calls.filter(r=>r==='/api/workspace/load').length,before,'must not load a different draft while save is pending');
+ await blocked;assert.equal(vm.runInContext('libraryBusy',h.ctx),true);
+ save.resolve({id:'synthetic',revision:1,created:true});await new Promise(setImmediate);
+ h.request('/api/workspace/load').resolve({latestRevision:1,history:[{revision:1,updatedAt:'2026-12-24T00:00:00Z'}]});await saving;
+ assert.equal(vm.runInContext('libraryBusy',h.ctx),false);
+ vm.runInContext('operations='+JSON.stringify(board)+';drawOperations()',h.ctx);
+ const ready=flatten(h.el('opsRows')).find(e=>e.textContent==='\u6253\u5f00\u6700\u65b0\u8349\u7a3f');
+ const loading=ready.fire('click');await new Promise(setImmediate);
+ const request=h.request('/api/workspace/load');assert.equal(request.body.id,'another');
+ const count=h.calls.filter(r=>r==='/api/workspace/load').length;
+ await ready.fire('click');assert.equal(h.calls.filter(r=>r==='/api/workspace/load').length,count);
+ request.resolve({error:'synthetic unavailable'},false,404);await loading;
+ assert.equal(vm.runInContext('libraryBusy',h.ctx),false);assert.equal(vm.runInContext('loadedProject',h.ctx),'synthetic');
+});
+
+test('missing asset folder offers explicit preparation and ignores a late result for another project',async()=>{
+ const h=setup();h.el('id').value='new-work';await h.el('id').fire('input');
+ const scan=h.el('assetScan').fire('click');h.request('/api/assets/list').resolve({state:'missing_project',files:[],truncated:false});await scan;
+ assert.equal(h.calls.filter(x=>x==='/api/assets/prepare').length,0);
+ const flatten=e=>[e,...e.children.flatMap(flatten)],button=()=>flatten(h.el('assetResults')).find(e=>e.className==='asset-prepare');
+ const prepare=button();assert.ok(prepare);const making=prepare.fire('click'),req=h.request('/api/assets/prepare');assert.deepEqual(req.body,{id:'new-work',confirm:true});
+ await prepare.fire('click');assert.equal(h.calls.filter(x=>x==='/api/assets/prepare').length,1);
+ h.el('id').value='other-work';await h.el('id').fire('input');const notice=h.el('assetStatus').textContent;
+ req.resolve({id:'new-work',created:true,location:'projects/new-work'});await making;assert.equal(h.el('assetStatus').textContent,notice);assert.equal(h.el('assetResults').children.length,0);
+ const next=h.el('assetScan').fire('click');h.request('/api/assets/list').resolve({state:'missing_project',files:[],truncated:false});await next;
+ const prepareNext=button().fire('click');h.request('/api/assets/prepare').resolve({id:'other-work',created:true,location:'projects/other-work'});await prepareNext;
+ assert.ok(h.el('assetStatus').textContent.includes('projects/other-work'));assert.equal(h.el('assetResults').children.length,0);assert.equal(h.el('assetScan').disabled,false);
+});
+
+test('selecting a project subfolder invalidates an older catalog request and assigns the full relative media path',async()=>{
+ const h=setup();h.el('id').value='synthetic';await h.el('id').fire('input');
+ h.el('assetFolder').value='media/first';await h.el('assetFolder').fire('input');
+ const first=h.el('assetScan').fire('click'),old=h.request('/api/assets/list');assert.deepEqual(old.body,{id:'synthetic',folder:'media/first'});
+ h.el('assetFolder').value='media/second';await h.el('assetFolder').fire('input');
+ const second=h.el('assetScan').fire('click'),fresh=h.request('/api/assets/list');assert.deepEqual(fresh.body,{id:'synthetic',folder:'media/second'});
+ fresh.resolve({state:'ready',truncated:false,files:[{name:'media/second/clip.mp4',kind:'video',size:10}]});await second;
+ old.resolve({state:'ready',truncated:false,files:[{name:'media/first/old.mp4',kind:'video',size:10}]});await first;
+ const flatten=e=>[e,...e.children.flatMap(flatten)],items=flatten(h.el('assetResults'));assert.ok(items.some(e=>e.textContent==='media/second/clip.mp4'));assert.ok(!items.some(e=>e.textContent==='media/first/old.mp4'));
+ const select=items.find(e=>e.textContent==='\u9009\u4e3a\u89c6\u9891');assert.ok(select);vm.runInContext("brief={id:'synthetic',facts:[]};draft={platforms:{}};$('preview').disabled=false;",h.ctx);await h.approve('before-asset');await select.fire('click');assert.equal(h.el('video').value,'media/second/clip.mp4');assert.equal(h.el('export').disabled,true);
 });

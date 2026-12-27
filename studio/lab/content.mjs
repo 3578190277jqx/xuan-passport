@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {PLATFORMS} from '../policy.mjs';
+import {explicitTime} from './calendar-time.mjs';
 const field=(v,min,max,name)=>{
  if(typeof v!=='string'||v.trim().length<min||[...v.trim()].length>max)throw new Error('Invalid '+name);
  return v.trim();
@@ -15,9 +16,9 @@ export function normalizeBrief(input){
  if(!Array.isArray(input.facts)||input.facts.length<1||input.facts.length>12)throw new Error('Enter 1–12 source facts');
  const facts=input.facts.map(f=>field(f,1,240,'fact'));
  if(!unique(facts))throw new Error('Duplicate source facts');
- const schedule=field(input.schedule,1,40,'schedule');
- if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.test(schedule)||!Number.isFinite(Date.parse(schedule)))throw new Error('Schedule requires explicit timezone');
-  const b={id,topic:field(input.topic,1,60,'topic'),audience:field(input.audience,1,100,'audience'),goal:field(input.goal,1,150,'goal'),facts,schedule:new Date(schedule).toISOString()};
+ const schedule=field(input.schedule,1,40,'schedule'),scheduleMs=explicitTime(schedule);
+ if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.test(schedule)||!Number.isFinite(scheduleMs))throw new Error('Schedule requires a real calendar date and explicit timezone');
+  const b={id,topic:field(input.topic,1,60,'topic'),audience:field(input.audience,1,100,'audience'),goal:field(input.goal,1,150,'goal'),facts,schedule:new Date(scheduleMs).toISOString()};
  if(input.experiment!==undefined){
   const e=input.experiment;
   if(!only(e,['id','style'])||typeof e.id!=='string'||!/^[a-f0-9]{64}$/.test(e.id)||!['question','direct'].includes(e.style))throw new Error('Invalid experiment reference');
@@ -91,6 +92,21 @@ export function reviewHash(input,draft,choices,assets){
  const b=normalizeBrief(input),d=validateDraft(b,draft),c=normalizedChoices(choices),a=normalizedAssets(assets);
  return createHash('sha256').update(JSON.stringify({b,d,c,a})).digest('hex');
 }
+// The review receipt and local calendar must describe the same deterministic
+// plan, not merely two separately self-consistent digests.
+function planFromNormalized(b,d,c,a){
+ const plan={version:1,id:b.id,name:b.topic,schedule:b.schedule,video:a.video,covers:a.covers,platforms:{}};
+ for(const name of PLATFORMS){
+  const p=d.platforms[name],text=p.hooks[c[name]]+'\n'+p.body;
+  const covers=name==='bilibili'?['16x9']:name==='xhs'?['3x4']:['4x3','3x4'];
+  plan.platforms[name]=name==='bilibili'?{title:p.title,desc:text,tags:p.tags,covers}:{title:p.title,body:text,topics:p.tags,covers};
+ }
+ return plan;
+}
+export function planForReview(input,draft,choices,assets){
+ const b=normalizeBrief(input);
+ return planFromNormalized(b,validateDraft(b,draft),normalizedChoices(choices),normalizedAssets(assets));
+}
 export function exportPlan(projectRoot,input,draft,choices,assets,approvedHash,media=null){
  const b=normalizeBrief(input),d=validateDraft(b,draft),c=normalizedChoices(choices),a=normalizedAssets(assets);
  if(typeof approvedHash!=='string'||approvedHash!==reviewHash(b,d,c,a))throw new Error('Review current draft and approve again');
@@ -100,18 +116,20 @@ export function exportPlan(projectRoot,input,draft,choices,assets,approvedHash,m
   const abs=fs.realpathSync(path.join(dir,name)),rel=path.relative(dir,abs);
   if(!rel||rel.startsWith('..')||path.isAbsolute(rel)||!fs.statSync(abs).isFile())throw new Error('Asset outside project or missing');
  }
- const plan={version:1,id:b.id,name:b.topic,schedule:b.schedule,video:a.video,covers:a.covers,platforms:{}};
- for(const name of PLATFORMS){
-  const p=d.platforms[name],text=p.hooks[c[name]]+'\n'+p.body;
-  const covers=name==='bilibili'?['16x9']:name==='xhs'?['3x4']:['4x3','3x4'];
-  plan.platforms[name]=name==='bilibili'?{title:p.title,desc:text,tags:p.tags,covers}:{title:p.title,body:text,topics:p.tags,covers};
- }
+ const plan=planFromNormalized(b,d,c,a);
  // No overwrite, no publisher, no network. The upstream plugin must validate media and platform limits later.
  const planFile=path.join(dir,'publish.json'),receiptFile=path.join(dir,'xuan-review.json');
- if(fs.existsSync(planFile)||fs.existsSync(receiptFile))throw new Error('Existing plan or review receipt; no overwrite');
+ if(fs.existsSync(planFile))throw new Error('Existing plan; no overwrite');
  const receipt={version:media?2:1,...(media?{media}:{}),reviewHash:approvedHash,planDigest:createHash('sha256').update(JSON.stringify(plan)).digest('hex'),reviewedAt:new Date().toISOString(),brief:b,draft:d,choices:c,assets:a};
- // If interrupted between writes, registration fails closed rather than guessing.
- fs.writeFileSync(receiptFile,JSON.stringify(receipt,null,2)+'\n',{flag:'wx'});
+ // If the first write completed but the plan did not, permit only an explicit
+ // re-review of the identical v2 receipt and media manifest. Never replace the
+ // receipt, reconstruct a different plan, or recover a partial existing plan.
+ if(fs.existsSync(receiptFile)){
+  const st=fs.lstatSync(receiptFile);
+  if(!media||!st.isFile()||st.isSymbolicLink()||fs.realpathSync(receiptFile)!==receiptFile)throw new Error('Existing or invalid review receipt; no overwrite');
+  const stored=JSON.parse(fs.readFileSync(receiptFile,'utf8'));
+  if(!stored||typeof stored.reviewedAt!=='string'||!Number.isFinite(Date.parse(stored.reviewedAt))||JSON.stringify({...stored,reviewedAt:receipt.reviewedAt})!==JSON.stringify(receipt))throw new Error('Interrupted export differs from current review or media; use a new project ID');
+ }else fs.writeFileSync(receiptFile,JSON.stringify(receipt,null,2)+'\n',{flag:'wx'});
  fs.writeFileSync(planFile,JSON.stringify(plan,null,2)+'\n',{flag:'wx'});
  return plan;
 }

@@ -8,6 +8,16 @@ const readPage = `(()=>{
   const text = document.body.innerText || '', cards = [...document.querySelectorAll('.note-card')];
   if (/\\/login(?:[/?#]|$)/.test(location.href) || (!cards.length && /扫码登录|手机号登录|验证码登录/.test(text))) return {error:'小红书没有登录'};
   const next = ${nextButton}, total = text.match(/共\\s*(\\d+)\\s*(?:条|篇)|全部\\s*(\\d+)/);
+  const activeTab = document.querySelector('.tab-list .tab-item--active');
+  const allTotal = (activeTab?.innerText || '').trim().match(/^全部\\s*(\\d+)$/);
+  const allSelected = /^全部(?:\\s*\\d+)?$/.test((activeTab?.innerText || '').trim());
+  const notes = document.querySelector('.notes-container');
+  const box = notes?.getBoundingClientRect();
+  const notesStyle = notes && getComputedStyle(notes);
+  const visibleNotes = box && box.width > 0 && box.height > 0 && notesStyle.visibility !== 'hidden' && notesStyle.display !== 'none' && notesStyle.opacity !== '0';
+  const loading = /加载中|正在加载|正在获取/.test(text) || notes?.getAttribute('aria-busy') === 'true';
+  const confirmedEmpty = !cards.length && !loading && !!visibleNotes && !!allTotal && Number(allTotal[1]) === 0 &&
+    /没有找到相关笔记|暂无笔记|还没有发布|暂无内容|暂无数据/.test(notes.innerText || '');
   return { cards: cards.map(c => {
     let id = ''; try { id = JSON.parse(c.getAttribute('data-impression')).noteTarget.value.noteId; } catch {}
     const text = c.innerText || '';
@@ -16,7 +26,7 @@ const readPage = `(()=>{
       time: (text.match(/\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}/) || [])[0] || '',
       stats: [...c.querySelectorAll('.note-card__stat')].map(e => e.innerText.trim()) };
   }), next: !!next, ended: !!next && (next.disabled || next.getAttribute('aria-disabled') === 'true' || /disabled/.test(String(next.className))),
-  endText: /没有更多了|暂无更多|已全部加载|已经到底|已到底/.test(text), empty: /暂无笔记|还没有发布|暂无内容|暂无数据/.test(text), total: total ? Number(total[1] ?? total[2]) : null };
+  endText: /没有更多了|暂无更多|已全部加载|已经到底|已到底/.test(text), empty: confirmedEmpty, allSelected, filtered: !!activeTab && !allSelected, loading, total: total ? Number(total[1] ?? total[2]) : null };
 })()`;
 const count = value => {
   const m = String(value ?? '').replace(/,/g, '').trim().match(/^(\d+(?:\.\d+)?)\s*(万|亿|k|m|w)?$/i);
@@ -32,7 +42,14 @@ export async function collectXhsVideos() {
     }
     for (let page = 0; page < 500; page++) {
       if (state.error) throw new Error(state.error);
+      if (state.filtered) throw new Error('小红书未确认已加载全部作品：当前标签不是全部');
       if (!Array.isArray(state.cards)) throw new Error('小红书作品列表格式不对');
+      // No cards can also mean loading, filtering, or a failed request. Only the
+      // explicit All 0 state may be treated as an empty authoritative snapshot.
+      if (!state.cards.length) {
+        if (!all.size && state.empty) return [];
+        throw new Error('小红书未确认已加载全部作品：列表无作品但未确认空状态');
+      }
       const before = all.size;
       for (const c of state.cards) {
         if (!c.id || !/^[\w-]+$/.test(c.id)) throw new Error('小红书作品 ID 没读到');
@@ -43,14 +60,17 @@ export async function collectXhsVideos() {
         rows.set(c.id, {id:c.id,title:c.title,url:`https://www.xiaohongshu.com/explore/${c.id}`,publishedAt:date && Number.isFinite(date.getTime()) ? date.toISOString() : null,
           views:count(c.stats[0]),comments:count(c.stats[1]),likes:count(c.stats[2]),favorites:count(c.stats[3]),shares:count(c.stats[4]),extra:{}});
       }
-      if (state.ended || state.endText || (all.size > 0 && state.total != null && all.size >= state.total) || (!all.size && state.empty)) return [...rows.values()];
+      if (state.ended || state.endText || (all.size > 0 && state.total != null && all.size >= state.total)) {
+        if (!rows.size && (!state.allSelected || state.loading)) throw new Error('小红书未确认已加载全部作品：无法确认零已发布作品');
+        return [...rows.values()];
+      }
       const signature = state.cards.map(c => c.id).join('|');
       if (state.next) {
         await evaluate(tab, `(()=>{const next=${nextButton};if(!next||next.disabled||next.getAttribute('aria-disabled')==='true')return false;next.click();return true})()`);
         let changed = false;
         for (let i = 0; i < 10; i++) {
           await sleep(1000); state = await evaluate(tab, readPage);
-          if (state.error || state.cards?.map(c => c.id).join('|') !== signature) {changed = true;break;}
+          if (state.error || (state.cards?.length && state.cards.map(c => c.id).join('|') !== signature)) {changed = true;break;}
         }
         if (!changed) throw new Error('小红书翻页后作品列表未变化');
       } else {

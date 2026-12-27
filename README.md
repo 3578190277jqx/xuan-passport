@@ -4,7 +4,9 @@
 
 ## 内容运营工作台
 
-可选 [XUAN Creator Studio](studio/README.md) 基于固定版麦田，提供素材准备、发布计划、人工确认分发和作品复盘。工牌新增发布任务统计页。详见独立部署与模拟演示说明。自研 [内容实验室](studio/lab/README.md) 连接本地模型、不同平台草案、人工审核与同龄复盘实验卡。
+[内容实验室](studio/lab/README.md) 将一份素材做成抖音、小红书、B 站三份草案。审核导出后，点 **登记至麦田日历** 会在本机一次写入三条平台任务，重复登记同一版本不会增加任务。点登记不会上传素材或发布。填表需在 [Creator Studio](studio/README.md) 中由本人启动，最终发布由本人在各平台确认。
+
+工牌第五页显示平台任务条数，第六页显示按作品汇总的运营待办。一件作品分发到三端时，任务数是 3，作品数是 1。手工补录的链接不会把麦田任务改成已发布。
 
 ## 功能
 
@@ -28,11 +30,17 @@ node studio/lab/server.mjs --serve --demo-only --port=0
 
 ## 后端（Windows，Node.js ≥22.13，Chrome）
 
+先进入 `backend`。已有工作区要沿用原来的 `MAITIAN_CONFIG` 和 `MAITIAN_DB`，避免连接到新的空库。以下示例仅供首次创建独立工作区，登录、启动和诊断时使用同一组路径。
+
 ```powershell
 cd backend
+$env:MAITIAN_CONFIG = 'D:\XuanMonitorData\config.json'
+$env:MAITIAN_DB = 'D:\XuanMonitorData\hub.db'
 node setup.mjs
 node login.mjs
 ```
+
+`setup.mjs` 只创建缺少的配置，为外部配置指定同目录下独立的 Chrome 用户目录。已有的配置、口令和历史库会保留。配置、数据库、媒体和登录资料请保存在仓库外。
 
 在专用 Chrome 窗口手动登录自己的创作者后台与网页版，平台登录及验证由本人完成。然后填写本机局域网地址：
 
@@ -47,13 +55,19 @@ node src/xuan-monitor.mjs --serve
 
 ## 本地诊断
 
-如果工牌不更新，先检查本地监控服务，不需要重新扫码或开启采集。在已配置 token 的 backend 目录，使用与监控服务相同的 MAITIAN_CONFIG 和 XUAN_WIDGET_HOST：
+在 `backend` 目录使用与监控服务相同的 `MAITIAN_CONFIG` 和 `XUAN_WIDGET_HOST`。
 
-```powershell
-node doctor.mjs
-```
+- `node doctor.mjs` 只读健康状态和检查时间，不启动采集，不打印粉丝数、标题、口令或本地路径。
+- `node doctor.mjs --check-widget` 另检查两次 `/api/widget`，先用工牌默认请求，再显式请求 `x-widget-schema: 2`。缺少可用数据或协议不匹配时返回非零退出码。这项检查只验证 HTTP 接口。
+- `paused` 表示采集暂停。按平台查看粉丝和角标的 `fresh`（新鲜）、`stale`（可用但过时）、`expired`（过期）、`missing`（暂无记录）、`invalid`（无效）和 `unavailable`（未取得）。粉丝快照跨北京时间日期或超过 12 小时变旧，超过 36 小时失效。角标有效期 30 分钟，过期后系统时间回拨也不会重新显示。
 
-诊断只通过带 token 的 GET /api/health 读取状态和时间，独立于 /api/widget，不显示粉丝数、账号、私信、token 或本地路径。Collection 为 paused 表示未启用新采集；Widget 为 unavailable 时可分别定位抖音、小红书的快照问题。fresh=新鲜，stale=可用但过时，expired=超过有效期，missing=暂无记录，invalid=坏数据或时间，unavailable=最近检查未获取到角标。粉丝快照跨北京时间日期或超过12小时变旧，超过36小时失效；消息角标超过30分钟失效。诊断不启动浏览器、不会写入数据，也不会将未知误作0。旧版服务需在方便时重启后才能使用此命令。
+### 工牌数据兼容性
+
+工牌使用 32 位有符号整数。平台粉丝数或总数超出 0 至 2147483647 时，接口返回不可用。历史合计越界显示断点。缺少可用的今日、昨日或上周同日数据时，相应的增减值标为未知。
+
+桌面版 3.1 使用默认请求。最新作品播放量或互动分项不齐时，默认接口返回 `latest: null`，避免旧工牌把缺失读成零。显式发送 `x-widget-schema: 2` 的客户端收到 `widgetSchema: 2` 和可为 `null` 的指标。两个版本都检查发布和采集时间。最新作品采集超过 36 小时或时间矛盾时，不会改用旧作品冒充最新。
+
+隔离验证时使用临时配置和测试库，设置 `XUAN_WIDGET_HOST=127.0.0.1`、`XUAN_WIDGET_PORT=0` 并关闭 `XUAN_SYNC` 和 `XUAN_BADGES`，服务会打印实际监听端口。另一个终端用相同配置和实际端口运行诊断。非默认端口只允许回环地址且禁止采集。工牌日常服务仍使用 8787。
 
 ## 固件
 
@@ -81,7 +95,7 @@ idf.py build
 
 轮播采用公开页白名单，消息、发布计划、运营待办、站点和收入页只允许手动打开。手动操作后暂停轮播 30 秒，电池详情、设置菜单和截图期间也会暂停。收入页在离开、熄屏或闲置 60 秒后重新上锁。未取得粉丝快照时不会自动轮播。
 
-新版服务会检查作品发布时间和播放量，通过 `titleKnown` 区分真实标题与平台的占位编号。旧服务没有该字段时，固件会把仅含“抖音”和 16 至 20 位数字的标题当作编号处理，短数字标题仍正常显示。手动进入作品页可查看无标题作品的播放和互动数据。新版服务只有在赞、评、收藏和分享四项齐全时才返回互动合计，缺失时显示 `--`，真实的零显示 `0`。
+新版服务会检查作品发布时间和播放量，通过 `titleKnown` 区分真实标题与平台的占位编号。旧服务没有该字段时，固件会把仅含“抖音”和 16 至 20 位数字的标题当作编号处理，短数字标题仍正常显示。手动进入作品页可查看无标题作品的播放和互动数据。赞、评、收藏和分享四项齐全时才能得到互动合计，真实的零会保留。
 
 桌面时钟使用后端成功返回 JSON 时的 HTTP `Date`，按北京时间显示，页脚仍为采集时间。显示时钟不会改动系统时钟。离线时可用 USB 校时，重启或满 24 小时未同步会显示 `--:--`。演示模式不会联网。平台分布按累计占比取整，已知项之和小于总数时保留未分配区域。过长的增减数字使用 K、M、B 表示千、百万、十亿。
 
@@ -117,7 +131,7 @@ python tools/card.py cmd "page 0"
 
 ## 验证
 
-完整回归需要仓库锁定的麦田子模块。从仓库根目录运行：
+完整回归需要固定的麦田子模块、FFmpeg 和 ffprobe。在仓库根目录运行以下命令。
 
 ```powershell
 git submodule update --init studio/maitian
@@ -133,23 +147,26 @@ cd backend
 npm test
 ```
 
-后端回归覆盖认证、拒绝写请求、部分数据、缺失日期、陈旧数据、角标解析与状态区分。实体 ESP32-C3 已验证应用分区刷写、联网、原有页面与两平台角标显示；未声称精确私信数量、正文或实时推送。
+在 `backend` 中单独执行 `node --test tests/release-smoke.test.mjs` 可验证跨模块流程。它生成临时视频和封面，启动回环地址的 Lab 与监控服务，验证草稿预检、审核、导出、重复登记、任务汇总、手动回执和两种工牌接口。全程使用临时数据库，不访问真实账号。平台登录、实际填表、上传与发布需另行验证。
 
 ## 结构
 
 - firmware/ ESP-IDF + LVGL 固件
 - tools/ 串口工具、字库生成
 - backend/ 独立的只读监控最小运行版本，使用 Node 内置模块与专用 Chrome
+- studio/ 三平台内容实验室、麦田工作台与只读汇总适配
 - tests/ 固件电量、按键、退避、趋势、角标和串口工具测试
 
-## 许可
-
-原项目 [CzzzzzzJ/mdldm-maitian](https://github.com/CzzzzzzJ/mdldm-maitian) 固件移植基线 b948d17bbed26d1b7174b95ec18b3ae9fe395d14，Creator Studio 子模块固定版本 1912eb1518d1a86545f3b52920214f33217c8709，保留原版权与 MIT 许可。字库基于 Noto Sans SC (SIL OFL 1.1)，详见 THIRD_PARTY_NOTICES.md。平台图标用于标示来源。非官方 FoloToy、抖音、小红书项目。
-
-### 仅消息角标模式
+## 仅消息角标模式
 
 冷启动时若粉丝快照不可用、消息接口可用，工牌自动进入消息中心。已手动切页时保持当前页。消息角标在界面线程每秒检查一次有效期，Wi-Fi 重连时也会清除过期值。
 
 三个接口独立计时，正常每 10 分钟刷新。发生超时或响应解析失败时，仅重试失败的接口，间隔从 15 秒逐步增加到 5 分钟。粉丝或待办返回 503 时按正常周期再试。确认键可提前刷新，收入页解锁操作除外。
 
 禁用粉丝和作品采集时，可通过 `XUAN_BADGES=1` 每10分钟只读本人已登录网站主页可见消息角标（`XUAN_SYNC` 保持未设置或为0）。不打开会话、不读私信正文、不改变红点、不自动回复。未采集到角标显示未知。带 token 的 `GET /api/messages` 独立提供角标、检查时间及 `validForSeconds` 剩余有效期，新固件直接读取该接口，不依赖 `/api/widget` 粉丝快照。连接失败时只在有效期内保留灰色缓存，过期清空，重启后重新取数。新固件需配套此版本后端；旧固件仍走 `/api/widget`。
+
+## 许可
+
+原项目 [CzzzzzzJ/mdldm-maitian](https://github.com/CzzzzzzJ/mdldm-maitian) 固件移植基线 b948d17bbed26d1b7174b95ec18b3ae9fe395d14，Creator Studio 子模块固定版本 1912eb1518d1a86545f3b52920214f33217c8709，保留原版权与 MIT 许可。字库基于 Noto Sans SC (SIL OFL 1.1)，详见 THIRD_PARTY_NOTICES.md。平台图标用于标示来源。非官方 FoloToy、抖音、小红书项目。
+
+电量诊断仅读取 CW2017 的 SOC 和电压寄存器。电量是估计值，无法据此确认 USB 充电电流。参考 [FoloToy 硬件开发指南](https://github.com/FoloToy/ai-passport/blob/main/docs/hardware-design/AI_HARDWARE_DEVELOPMENT_GUIDE.zh_CN.md) 和 [CW2017 数据手册](https://www.cellwise-semi.com/Public/assests/menu/20260416/69e07c54c971c.pdf)。

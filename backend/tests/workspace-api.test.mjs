@@ -241,3 +241,32 @@ test('stale saved revision cannot preview or export an older tab after another t
   await post('/api/export',{...newer,expectedRevision:2,hash:latest.hash,mediaHash:latest.media.hash,confirm:true},201);
  });
 });
+
+test('draft list is a read-only view of legacy databases, without silently creating archive tables',async()=>{
+ await fixture(false,async({post,dir})=>{
+  const {draft}=await post('/api/draft',{brief,mode:'template'});
+  await post('/api/workspace/save',{brief,draft,choices,assets,expectedRevision:0},201);
+  const file=path.join(dir,'drafts.db'),db=new DatabaseSync(file);
+  try{db.exec('DROP TABLE archived_drafts');}finally{db.close();}
+  const before=fs.readFileSync(file);
+  const list=await post('/api/workspace/list',{});assert.equal(list.projects[0].id,brief.id);
+  assert.deepEqual((await post('/api/workspace/list',{archived:true})).projects,[]);
+  assert.deepEqual(fs.readFileSync(file),before,'listing must not migrate the user database');
+ });
+});
+test('draft history load never creates archive tables and returns a consistent read snapshot',async()=>{
+ await fixture(false,async({post,dir})=>{
+  const {draft}=await post('/api/draft',{brief,mode:'template'});
+  await post('/api/workspace/save',{brief,draft,choices,assets,expectedRevision:0},201);
+  const file=path.join(dir,'drafts.db'),db=new DatabaseSync(file);
+  try{db.exec('DROP TABLE archived_drafts');}finally{db.close();}
+  const before=fs.readFileSync(file);
+  const v=await post('/api/workspace/load',{id:brief.id});
+  assert.equal(v.latestRevision,1);assert.equal(v.revision,1);assert.equal(v.history[0].revision,1);
+  assert.deepEqual(fs.readFileSync(file),before,'loading must not migrate the user database');
+  // An explicit subsequent save may create the table and advance revisions.
+  draft.platforms.douyin.title='Revision two';
+  await post('/api/workspace/save',{brief,draft,choices,assets,expectedRevision:1},201);
+  assert.equal((await post('/api/workspace/load',{id:brief.id})).latestRevision,2);
+ });
+});
